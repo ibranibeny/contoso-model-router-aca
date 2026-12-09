@@ -67,10 +67,24 @@ jobs:
         run: |
           az bicep install
           az bicep version
-          az bicep build --file infra/main.bicep --stdout > /dev/null
-          az bicep build-params --file infra/main.bicepparam --stdout > /dev/null
-          az bicep build --file bootstrap/main.bicep --stdout > /dev/null
-          az bicep lint --file infra/main.bicep
-          az bicep lint --file bootstrap/main.bicep
+          status=0
+          # Runs a Bicep command and turns its diagnostics into annotations on the pull request.
+          check() {
+            local out
+            out="$("$@" 2>&1)" || status=1
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | sed -nE "s#^${GITHUB_WORKSPACE}/(.*)\(([0-9]+),([0-9]+)\) : (Error|Warning) (.*)#::\\L\\4\\E file=\\1,line=\\2,col=\\3::\\5#p"
+          }
+          check az bicep build --file infra/main.bicep --outfile /tmp/main.json
+          check az bicep build-params --file infra/main.bicepparam --outfile /tmp/main.parameters.json
+          check az bicep build --file bootstrap/main.bicep --outfile /tmp/bootstrap.json
+          check az bicep lint --file infra/main.bicep
+          check az bicep lint --file bootstrap/main.bicep
+          exit "$status"
       - name: Shell scripts
-        run: shellcheck -x -S warning scripts/*.sh bootstrap/*.sh
+        run: |
+          status=0
+          out="$(shellcheck -f gcc -x -S warning scripts/*.sh bootstrap/*.sh 2>&1)" || status=1
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | sed -nE 's#^([^:]+):([0-9]+):([0-9]+): (warning|error): (.*)#::\4 file=\1,line=\2,col=\3::\5#p'
+          exit "$status"

@@ -4,6 +4,7 @@
 #   router-balanced | router-quality | router-cost  model-router 2025-11-18 on ONE model subset, three routing modes
 #   gpt-sol | gpt-luna | grok-fast                  direct deployments: quality baseline and judge, AI Gateway backends
 #   mai-image | mai-image-flash                     MAI image models on the media Foundry resource
+# shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 load_names
 : "${ROUTER_VERSION:=2025-11-18}"

@@ -2,6 +2,7 @@
 # Deploys infra/main.bicep into the lab resource group.
 #   DEPLOY_APPS=false  first pass: monitoring, Foundry x2, registry, identity, Container Apps environment, API Management
 #   DEPLOY_APPS=true   plus the container apps (needs CHAT_IMAGE and QWEN_IMAGE, built by scripts/build-images.sh)
+# shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 : "${DEPLOY_APPS:=false}"
 : "${CI_CLIENT_ID:=$(az account show --query user.name -o tsv)}"

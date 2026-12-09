@@ -8,6 +8,7 @@
 #   4. a runtime key for the chat app and a token limit for the workspace
 # Learn: azure/foundry/openai/how-to/model-router-ai-gateway; CLI: ai.gateway.azure.com/docs/quickstarts/cli
 # The az aigateway extension is in public preview, so this script records the CLI help and the JSON it gets back.
+# shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 load_names
 : "${AIGW_WORKSPACE:=default}"

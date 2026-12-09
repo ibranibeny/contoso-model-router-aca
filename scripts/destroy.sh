@@ -2,6 +2,7 @@
 # Deletes the lab's billable resources and keeps the resource group and the GitHub identity, so the next
 # "Deploy to Azure" run starts clean without a new bootstrap. Soft-deleted Foundry resources are purged when the
 # pipeline identity is allowed to; otherwise the commands to run as an Owner are printed.
+# shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 load_names || true
 

@@ -2,6 +2,7 @@
 # Builds and pushes the two images to the lab registry. Sign-in is Microsoft Entra ID (az acr login): no registry password.
 #   chat:<git sha>        the chat app (also the Qwen gate container)
 #   qwen:<content hash>   Ollama + the Qwen model; rebuilt only when qwen/ changes
+# shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 load_names
 : "${IMAGE_TAG:=$(git -C "$ROOT" rev-parse --short=12 HEAD)}"

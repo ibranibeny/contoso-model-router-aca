@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke tests after a deployment. Calls go through the gateways exactly as the chat app's do, signed in as the GitHub
 # Actions identity (API Management allows its client ID). Results: out/smoke.json, out/smoke-image.png, job summary.
+# shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
 load_names
 OUTDIR="${OUTDIR:-$ROOT/out}"
