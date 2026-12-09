@@ -3,6 +3,8 @@
 name: Capture app screenshots
 
 on:
+  repository_dispatch:
+    types: [capture]
   workflow_dispatch:
 
 permissions:

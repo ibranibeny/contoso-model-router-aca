@@ -4,6 +4,8 @@
 name: Evaluate routing modes
 
 on:
+  repository_dispatch:
+    types: [evaluate]
   workflow_dispatch:
     inputs:
       limit:
@@ -45,8 +47,8 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Run the evaluation
         env:
-          LIMIT: ${{ inputs.limit }}
-          WITH_AIGW: ${{ inputs.aigateway }}
+          LIMIT: ${{ github.event.client_payload.limit || inputs.limit }}
+          WITH_AIGW: ${{ github.event_name == 'repository_dispatch' && 'true' || inputs.aigateway }}
         run: |
           source scripts/lib.sh
           load_names

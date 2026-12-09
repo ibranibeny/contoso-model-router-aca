@@ -16,6 +16,8 @@ on:
       - 'infra/**'
       - 'scripts/**'
       - '.github/workflows/deploy.yml'
+  repository_dispatch:
+    types: [deploy]
   workflow_dispatch:
     inputs:
       aigateway:
