@@ -1,0 +1,54 @@
+# Real screenshots of the running chat app (Playwright + Chromium on the runner), published to the evidence branch
+# (screenshots/<timestamp>/). The guide uses them; Azure portal screenshots are taken separately in a signed-in browser.
+name: Capture app screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RG: ${{ vars.AZURE_RESOURCE_GROUP || 'rg-contoso-router-aca' }}
+  LOCATION: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+
+jobs:
+  capture:
+    name: Capture
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Install Playwright (runner only, not an app dependency)
+        run: |
+          mkdir -p /tmp/pw && cd /tmp/pw
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund playwright@1 > /dev/null
+          npx playwright install --with-deps chromium > /dev/null
+      - name: Capture
+        run: |
+          source scripts/lib.sh
+          load_names
+          [ -n "$CHAT_URL" ] || die "The chat app isn't deployed yet"
+          cp scripts/capture-app.mjs /tmp/pw/
+          (cd /tmp/pw && CHAT_URL="$CHAT_URL" node capture-app.mjs "$GITHUB_WORKSPACE/out/shots")
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots-${{ github.run_id }}
+          path: out/shots/
+          if-no-files-found: ignore
+      - name: Publish to the evidence branch
+        run: bash scripts/publish-evidence.sh out/shots "screenshots/$(date -u +%Y%m%d-%H%M%S)"

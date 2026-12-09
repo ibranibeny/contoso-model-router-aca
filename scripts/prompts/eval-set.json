@@ -1,0 +1,87 @@
+{
+  "description": "Evaluation set for choosing a model router mode. Mix it like your real traffic: the right mode depends on how many prompts are easy.",
+  "prompts": [
+    {
+      "id": "s1",
+      "category": "simple",
+      "prompt": "Say hello to our new team member Dewi in one friendly sentence, in Bahasa Indonesia."
+    },
+    {
+      "id": "s2",
+      "category": "simple",
+      "prompt": "Rewrite this to sound polite and brief: 'Send me the report now, it's late.'"
+    },
+    {
+      "id": "s3",
+      "category": "simple",
+      "prompt": "Classify the sentiment of this review as positive, neutral or negative and give one word of evidence: 'Delivery was fast but the box arrived dented.'"
+    },
+    {
+      "id": "s4",
+      "category": "simple",
+      "prompt": "Translate to English: 'Mohon konfirmasi kehadiran Anda paling lambat hari Jumat.'"
+    },
+    {
+      "id": "e1",
+      "category": "extraction",
+      "prompt": "Extract invoice number, date (ISO 8601), total and currency as JSON only: 'Invoice INV-2026-0412 dated 3 Dec 2026, total due IDR 18.750.000, payable within 30 days.'"
+    },
+    {
+      "id": "e2",
+      "category": "extraction",
+      "prompt": "List every person and their role as a JSON array of {name, role}: 'Dewi leads the platform team, Arif is the security architect, and Bayu runs DevOps on-call this week.'"
+    },
+    {
+      "id": "c1",
+      "category": "code",
+      "prompt": "Write a TypeScript function isValidNik(nik: string): boolean for an Indonesian NIK (16 digits; digits 7-12 are DDMMYY, with DD + 40 for women). Validate the date. Include three unit tests."
+    },
+    {
+      "id": "c2",
+      "category": "code",
+      "prompt": "This Bicep snippet fails with 'The template resource ... is not valid'. Explain the bug and fix it: resource sa 'Microsoft.Storage/storageAccounts@2023-05-01' = { name: 'MyStorage!', location: location, sku: { name: 'Standard_LRS' }, kind: 'StorageV2' }"
+    },
+    {
+      "id": "c3",
+      "category": "code",
+      "prompt": "Write a Python async function that calls an HTTP API with exponential backoff and jitter on 429 and 5xx responses, honouring a Retry-After header. Use httpx."
+    },
+    {
+      "id": "m1",
+      "category": "math",
+      "prompt": "A train leaves Jakarta at 09:10 at 80 km/h toward Bandung (150 km away). Another leaves Bandung at 09:40 at 70 km/h toward Jakarta. At what time do they meet, and how far from Jakarta? Show the steps.",
+      "reference": "They meet at 10:24 (44 minutes after 09:40; the first train is 40 km ahead by then), about 98.7 km from Jakarta."
+    },
+    {
+      "id": "m2",
+      "category": "math",
+      "prompt": "A deployment serves 1.2 million requests a day, each with 1,800 input tokens and 350 output tokens. Model A costs $0.20 / $1.20 per million input/output tokens and model B $4 / $20. If 70% of requests can use model A and 30% need model B, what is the daily cost compared with sending everything to B? Show the arithmetic.",
+      "reference": "All-B: 2,160M input x $4 + 420M output x $20 = $8,640 + $8,400 = $17,040 per day. Mixed: A = 1,512M x $0.20 + 294M x $1.20 = $302.40 + $352.80 = $655.20; B = 648M x $4 + 126M x $20 = $2,592 + $2,520 = $5,112; total $5,767.20 per day, about 66% less."
+    },
+    {
+      "id": "r1",
+      "category": "reasoning",
+      "prompt": "Three services A, B and C. A must start before C. B can't run at the same time as A. C needs B's output. Give a valid start order and explain why the other orders fail."
+    },
+    {
+      "id": "r2",
+      "category": "reasoning",
+      "prompt": "Our API returns 429 errors only between 09:00 and 09:05 every day, and only from one region. List the three most likely causes in order and the first check for each."
+    },
+    {
+      "id": "a1",
+      "category": "analysis",
+      "prompt": "We serve 2,000 internal users with a chat assistant. Compare calling a model router deployment directly with routing through an AI gateway alias with automatic model selection. Recommend one, with trade-offs for cost, governance and latency."
+    },
+    {
+      "id": "a2",
+      "category": "analysis",
+      "prompt": "Write a short incident summary (impact, timeline, root cause, actions) from these notes: 14:02 alerts on checkout latency; 14:05 deploy of payment-svc v2.3 found; 14:11 rollback started; 14:19 latency normal; cause: connection pool reduced from 100 to 10 in config."
+    },
+    {
+      "id": "a3",
+      "category": "analysis",
+      "prompt": "Explain, for a CFO, why per-token prices alone don't predict the monthly bill of an AI assistant. Give three drivers and how to measure each."
+    }
+  ]
+}

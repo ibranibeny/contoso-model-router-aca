@@ -1,0 +1,76 @@
+# Runs on every pull request and on main: app tests, container build, Bicep build and lint, shell script checks.
+# These job names are the required status checks in the main branch ruleset.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: App tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Syntax check
+        working-directory: app
+        run: npm run check
+      - name: Unit and API tests
+        working-directory: app
+        run: npm test
+      - name: Scripts syntax
+        run: |
+          node --check scripts/evaluate-modes.mjs
+          node --check scripts/capture-app.mjs
+
+  container:
+    name: Container build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the chat image
+        run: docker build --pull -t chat:ci app
+      - name: Run it and probe
+        run: |
+          docker run -d --name chat -p 8080:8080 chat:ci
+          for i in $(seq 1 30); do curl -fsS http://localhost:8080/healthz && break; sleep 1; done
+          curl -fsS -o /dev/null http://localhost:8080/
+          curl -fsS http://localhost:8080/api/config | jq -e '.routes.apim.enabled == false'
+          docker logs chat
+          docker rm -f chat
+
+  infra:
+    name: Bicep build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Bicep build and lint
+        run: |
+          az bicep install
+          az bicep version
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep build-params --file infra/main.bicepparam --stdout > /dev/null
+          az bicep build --file bootstrap/main.bicep --stdout > /dev/null
+          az bicep lint --file infra/main.bicep
+          az bicep lint --file bootstrap/main.bicep
+      - name: Shell scripts
+        run: shellcheck -x -S warning scripts/*.sh bootstrap/*.sh

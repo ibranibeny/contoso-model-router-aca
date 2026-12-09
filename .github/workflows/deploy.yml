@@ -1,0 +1,214 @@
+# Deploys the whole lab to Azure with OpenID Connect (no secrets other than three identifiers):
+#   platform  infra/main.bicep, first pass (Foundry x2, API Management, registry, Container Apps environment, monitoring)
+#   models    model router x3 (Balanced, Quality, Cost), GPT, Grok and MAI image deployments
+#   images    chat app and Qwen images -> Azure Container Registry
+#   aigateway scenario 2, Azure AI Gateway with automatic model selection aliases (preview CLI, allowed to fail)
+#   apps      infra/main.bicep, second pass with the container apps
+#   smoke     every target through API Management (and the AI Gateway when it's there), plus the chat app
+name: Deploy to Azure
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'qwen/**'
+      - 'infra/**'
+      - 'scripts/**'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+    inputs:
+      aigateway:
+        description: 'Scenario 2: create or update the Azure AI Gateway'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-azure
+  cancel-in-progress: false
+
+env:
+  RG: ${{ vars.AZURE_RESOURCE_GROUP || 'rg-contoso-router-aca' }}
+  LOCATION: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+  MEDIA_LOCATION: ${{ vars.AZURE_MEDIA_LOCATION || 'eastus' }}
+  PUBLISHER_EMAIL: ${{ vars.APIM_PUBLISHER_EMAIL || 'platform@contoso.com' }}
+
+jobs:
+  check:
+    name: Azure connection
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        run: |
+          if [ -n "$CLIENT_ID" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Azure is not connected yet::Run bootstrap/bootstrap.sh in Azure Cloud Shell, then add the AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID repository secrets."
+          fi
+
+  platform:
+    name: Platform (Bicep, pass 1)
+    needs: check
+    if: needs.check.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy the platform
+        env:
+          CI_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          DEPLOY_APPS: 'false'
+        run: bash scripts/deploy-infra.sh
+
+  models:
+    name: Model deployments
+    needs: platform
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Model router (Balanced, Quality, Cost), GPT, Grok, MAI image
+        run: bash scripts/models.sh
+
+  images:
+    name: Container images
+    needs: platform
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      chat_image: ${{ steps.build.outputs.chat_image }}
+      qwen_image: ${{ steps.build.outputs.qwen_image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Build and push
+        id: build
+        run: bash scripts/build-images.sh
+
+  aigateway:
+    name: AI Gateway (scenario 2)
+    needs: models
+    if: github.event_name != 'workflow_dispatch' || inputs.aigateway
+    runs-on: ubuntu-latest
+    environment: production
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Gateway, model provider, aliases, runtime key, token limit
+        run: bash scripts/aigateway.sh
+      - name: Keep the CLI output for the guide
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aigateway-${{ github.run_id }}
+          path: out/
+          if-no-files-found: ignore
+
+  apps:
+    name: Container apps (Bicep, pass 2)
+    needs: [images, models, aigateway]
+    if: always() && needs.images.result == 'success' && needs.models.result == 'success'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy the container apps
+        env:
+          CI_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          DEPLOY_APPS: 'true'
+          CHAT_IMAGE: ${{ needs.images.outputs.chat_image }}
+          QWEN_IMAGE: ${{ needs.images.outputs.qwen_image }}
+          APP_VERSION: ${{ github.sha }}
+        run: |
+          source scripts/lib.sh
+          load_names
+          aigw_settings || true
+          bash scripts/deploy-infra.sh
+
+  smoke:
+    name: Smoke tests
+    needs: apps
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Call every target
+        run: |
+          source scripts/lib.sh
+          load_names
+          aigw_settings || true
+          bash scripts/smoke.sh
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ github.run_id }}
+          path: out/
+          if-no-files-found: ignore

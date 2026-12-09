@@ -1,19 +1,25 @@
-name: Dependency Review
-on: [pull_request]
+# GitHub Advanced Security - dependency review: a pull request that adds a vulnerable dependency (moderate or above)
+# fails this check, and the action comments the details on the pull request.
+name: Dependency review
+
+on:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
+  pull-requests: write
 
 jobs:
-  dependency-review:
+  review:
+    name: Dependency review
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write   # lets the action post its summary as a pull request comment
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-      - name: Dependency Review
-        uses: actions/dependency-review-action@v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: moderate
           comment-summary-in-pr: on-failure
+          show-openssf-scorecard: true

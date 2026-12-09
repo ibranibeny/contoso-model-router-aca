@@ -1,0 +1,72 @@
+# Chooses the routing mode with data: runs scripts/prompts/eval-set.json through the three model router deployments,
+# the quality baseline and (optionally) the AI Gateway aliases, scores every answer with an LLM judge and publishes
+# report.md + results.json to the evidence branch (evaluations/<timestamp>/).
+name: Evaluate routing modes
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Number of prompts to run (0 = all)'
+        default: '0'
+      aigateway:
+        description: 'Include the AI Gateway aliases with automatic model selection'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evaluate
+  cancel-in-progress: false
+
+env:
+  RG: ${{ vars.AZURE_RESOURCE_GROUP || 'rg-contoso-router-aca' }}
+  LOCATION: ${{ vars.AZURE_LOCATION || 'eastus2' }}
+
+jobs:
+  evaluate:
+    name: Evaluate
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Run the evaluation
+        env:
+          LIMIT: ${{ inputs.limit }}
+          WITH_AIGW: ${{ inputs.aigateway }}
+        run: |
+          source scripts/lib.sh
+          load_names
+          export APIM_BASE="$APIM_GATEWAY/ai"
+          APIM_TOKEN="$(az account get-access-token --resource https://cognitiveservices.azure.com --query accessToken -o tsv)"
+          echo "::add-mask::$APIM_TOKEN"
+          export APIM_TOKEN
+          if [ "$WITH_AIGW" = "true" ]; then
+            aigw_settings || true
+            export AIGW_KEY="${AIGW_API_KEY:-}"
+          fi
+          case "$LIMIT" in ''|*[!0-9]*) LIMIT=0 ;; esac
+          node scripts/evaluate-modes.mjs --out out/eval --limit "$LIMIT"
+          cat out/eval/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: evaluation-${{ github.run_id }}
+          path: out/eval/
+          if-no-files-found: ignore
+      - name: Publish to the evidence branch
+        run: bash scripts/publish-evidence.sh out/eval "evaluations/$(date -u +%Y%m%d-%H%M%S)"

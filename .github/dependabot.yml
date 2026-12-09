@@ -1,18 +1,43 @@
+# GitHub Advanced Security - Dependabot version updates. Dependabot alerts and security updates are switched on in
+# Settings > Advanced Security; this file keeps the base images and the workflow actions current.
 version: 2
 updates:
-  - package-ecosystem: "npm"
-    directory: "/"
+  - package-ecosystem: npm
+    directory: /app
     schedule:
-      interval: "monthly"
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Asia/Jakarta
+    labels: [dependencies, npm]
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 3
+
+  - package-ecosystem: docker
+    directories:
+      - /app
+      - /qwen
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Asia/Jakarta
+    labels: [dependencies, docker]
+    ignore:
+      # Stay on the Node.js 24 LTS line; a major upgrade is a planned change, not a bot pull request.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Asia/Jakarta
+    labels: [dependencies, github-actions]
     groups:
-      npm-minor-and-patch:
-        applies-to: version-updates
-        patterns:
-          - "*"
-        update-types:
-          - "minor"
-          - "patch"
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    schedule:
-      interval: "monthly"
+      actions:
+        patterns: ['*']
+        update-types: [minor, patch]

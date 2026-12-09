@@ -1,0 +1,35 @@
+<!-- API "ai" (all operations). Callers present a Microsoft Entra token issued to an allowed managed identity:
+     the chat app's identity or the GitHub Actions identity (smoke tests and evaluations). Nobody holds a key.
+     The caller's token is removed here; each operation then signs in to its backend as the gateway itself. -->
+<policies>
+  <inbound>
+    <base />
+    <validate-azure-ad-token tenant-id="{{tenant-id}}" header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="A Microsoft Entra token from an allowed identity is required." output-token-variable-name="jwt">
+      <client-application-ids>
+        <application-id>{{chat-client-id}}</application-id>
+        <application-id>{{ci-client-id}}</application-id>
+      </client-application-ids>
+      <audiences>
+        <audience>https://cognitiveservices.azure.com</audience>
+      </audiences>
+    </validate-azure-ad-token>
+    <set-variable name="caller" value="@(((Jwt)context.Variables["jwt"]).Claims.GetValueOrDefault("appid", ((Jwt)context.Variables["jwt"]).Claims.GetValueOrDefault("azp", "unknown")))" />
+    <set-header name="Authorization" exists-action="delete" />
+    <set-variable name="tIn" value="@(context.Elapsed.TotalMilliseconds)" />
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+    <set-header name="x-gw-region" exists-action="override">
+      <value>@(context.Deployment.Region)</value>
+    </set-header>
+    <set-header name="x-gw-elapsed-ms" exists-action="override">
+      <value>@(((int)context.Elapsed.TotalMilliseconds).ToString())</value>
+    </set-header>
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contoso AI Chat - model router lab</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <img src="favicon.svg" alt="" width="36" height="36">
+      <div>
+        <h1>Contoso AI Chat</h1>
+        <p>Microsoft Foundry model router behind a gateway, served from Azure Container Apps</p>
+      </div>
+    </div>
+    <fieldset class="route-switch">
+      <legend>Gateway</legend>
+      <label><input type="radio" name="route" value="apim" checked> Scenario 1: API Management</label>
+      <label id="route-aigw-label"><input type="radio" name="route" value="aigw"> Scenario 2: AI Gateway</label>
+    </fieldset>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Views">
+    <button role="tab" id="tabbtn-chat" aria-controls="tab-chat" aria-selected="true" data-tab="chat">Chat</button>
+    <button role="tab" id="tabbtn-compare" aria-controls="tab-compare" aria-selected="false" data-tab="compare">Compare modes</button>
+    <button role="tab" id="tabbtn-image" aria-controls="tab-image" aria-selected="false" data-tab="image">Image (MAI)</button>
+    <button role="tab" id="tabbtn-setup" aria-controls="tab-setup" aria-selected="false" data-tab="setup">Routing setup</button>
+  </nav>
+
+  <main>
+    <section id="tab-chat" class="tab active" role="tabpanel" aria-labelledby="tabbtn-chat">
+      <div class="controls">
+        <label>Target <select id="chat-target"></select></label>
+        <label>Per-request mode (preview)
+          <select id="chat-mode">
+            <option value="">Use the deployment's mode</option>
+            <option value="balanced">Balanced</option>
+            <option value="quality">Quality</option>
+            <option value="cost">Cost</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="chat-stream" checked> Stream</label>
+        <button type="button" id="chat-clear" class="ghost">New chat</button>
+      </div>
+      <p class="hint" id="chat-hint"></p>
+      <div id="chat-log" class="log" aria-live="polite"></div>
+      <form id="chat-form" class="composer">
+        <textarea id="chat-input" rows="3" maxlength="8000" required
+          placeholder="Ask something. Try a greeting, then a hard reasoning question, and watch which model answers."></textarea>
+        <button type="submit" id="chat-send">Send</button>
+      </form>
+    </section>
+
+    <section id="tab-compare" class="tab" role="tabpanel" aria-labelledby="tabbtn-compare">
+      <p class="hint">Send one prompt to several targets at once. Each card shows the model that answered, the latency,
+        the tokens and the estimated cost; the judge scores every answer with the same rubric.</p>
+      <label class="block">Prompt
+        <textarea id="cmp-prompt" rows="4" maxlength="8000"></textarea>
+      </label>
+      <div class="presets" id="cmp-presets"></div>
+      <fieldset id="cmp-targets" class="targets"><legend>Send the same prompt to</legend></fieldset>
+      <div class="controls">
+        <label class="check"><input type="checkbox" id="cmp-judge" checked> Score the answers with the quality baseline (LLM judge)</label>
+        <button type="button" id="cmp-run">Run comparison</button>
+      </div>
+      <div id="cmp-summary"></div>
+      <div id="cmp-results" class="grid"></div>
+    </section>
+
+    <section id="tab-image" class="tab" role="tabpanel" aria-labelledby="tabbtn-image">
+      <p class="hint">MAI image models in Microsoft Foundry, called through API Management with its managed identity.</p>
+      <label class="block">Prompt
+        <textarea id="img-prompt" rows="3" maxlength="1500">An isometric illustration of a glowing router choosing between several AI models, soft Azure blue, clean white background</textarea>
+      </label>
+      <div class="controls">
+        <label>Model
+          <select id="img-quality">
+            <option value="flash">MAI-Image Flash (faster, lower cost)</option>
+            <option value="standard">MAI-Image (higher quality)</option>
+          </select>
+        </label>
+        <label>Size
+          <select id="img-size">
+            <option>1024x1024</option>
+            <option>1536x1024</option>
+            <option>1024x1536</option>
+          </select>
+        </label>
+        <button type="button" id="img-run">Generate</button>
+      </div>
+      <div id="img-meta" class="meta"></div>
+      <figure id="img-out" class="image-out"></figure>
+    </section>
+
+    <section id="tab-setup" class="tab" role="tabpanel" aria-labelledby="tabbtn-setup">
+      <p class="hint">The live deployments in Microsoft Foundry, read through API Management from Azure Resource Manager.</p>
+      <button type="button" id="setup-refresh" class="ghost">Refresh</button>
+      <div id="setup-body"></div>
+    </section>
+  </main>
+
+  <footer>
+    <span id="foot-version"></span>
+    <span>Estimated costs use list prices (USD) and are for comparison only.</span>
+  </footer>
+</body>
+</html>

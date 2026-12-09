@@ -1,0 +1,16 @@
+{
+  "name": "contoso-ai-chat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chat front end and backend-for-frontend for the Contoso model router lab (Azure Container Apps).",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "node --check server.mjs && node --check gate.mjs && node --check lib/config.mjs && node --check lib/upstream.mjs && node --check lib/pricing.mjs && node --check lib/ratelimit.mjs && node --check lib/validate.mjs && node --check public/app.js"
+  }
+}

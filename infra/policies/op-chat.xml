@@ -1,0 +1,153 @@
+<!-- POST /ai/chat - one entry point for every chat target.
+     Body: { target, messages, stream?, mode?, models?, reasoning_effort?, max_completion_tokens? }
+       router-balanced | router-quality | router-cost  model router deployments; the routing mode is set on each deployment
+       gpt-sol | gpt-luna | grok-fast                  direct deployments in the same Foundry resource (no routing)
+       qwen                                            Qwen on Azure Container Apps (Ollama) behind the gate key
+     mode / models on a router target become routing_config with the Foundry-Features header (per-request controls, preview).
+     Note: that header also turns on session affinity (adaptive) for the request, so it is only sent when an override is asked for.
+     Learn: https://learn.microsoft.com/azure/foundry/openai/how-to/model-router-configure
+            https://learn.microsoft.com/azure/api-management/llm-token-limit-policy
+            https://learn.microsoft.com/azure/api-management/how-to-server-sent-events -->
+<policies>
+  <inbound>
+    <base />
+    <set-variable name="target" value="@{
+      var b = context.Request.Body.As<JObject>(preserveContent: true);
+      var t = ((string)b["target"] ?? "").ToLowerInvariant();
+      var ok = new [] { "router-balanced", "router-quality", "router-cost", "gpt-sol", "gpt-luna", "grok-fast", "qwen" };
+      return Array.IndexOf(ok, t) >= 0 ? t : "";
+    }" />
+    <choose>
+      <when condition="@((string)context.Variables["target"] == "")">
+        <return-response>
+          <set-status code="400" reason="Bad Request" />
+          <set-header name="Content-Type" exists-action="override">
+            <value>application/json</value>
+          </set-header>
+          <set-body>{"error":"unknown_target"}</set-body>
+        </return-response>
+      </when>
+    </choose>
+    <set-variable name="isRouter" value="@(((string)context.Variables["target"]).StartsWith("router-"))" />
+    <set-variable name="stream" value="@{
+      var b = context.Request.Body.As<JObject>(preserveContent: true);
+      return b["stream"] != null && b["stream"].Type == JTokenType.Boolean && (bool)b["stream"];
+    }" />
+    <set-variable name="mode" value="@{
+      var b = context.Request.Body.As<JObject>(preserveContent: true);
+      var m = ((string)b["mode"] ?? "").ToLowerInvariant();
+      return (m == "balanced" || m == "quality" || m == "cost") ? m : "";
+    }" />
+    <set-variable name="models" value="@{
+      var b = context.Request.Body.As<JObject>(preserveContent: true);
+      var arr = b["models"] as JArray;
+      if (arr == null) { return ""; }
+      var list = new List<string>();
+      foreach (var t in arr) {
+        var n = (string)t;
+        if (n != null && Regex.IsMatch(n, "^[A-Za-z0-9._-]{2,64}$") && list.Count < 8 && !list.Contains(n)) { list.Add(n); }
+      }
+      return string.Join(",", list);
+    }" />
+    <set-variable name="effort" value="@{
+      var b = context.Request.Body.As<JObject>(preserveContent: true);
+      var e = ((string)b["reasoning_effort"] ?? "").ToLowerInvariant();
+      return (e == "low" || e == "medium" || e == "high") ? e : "";
+    }" />
+    <llm-token-limit counter-key="@((string)context.Variables["caller"])" tokens-per-minute="60000" token-quota="1500000" token-quota-period="Daily" estimate-prompt-tokens="false" remaining-tokens-header-name="x-gw-tokens-remaining" remaining-quota-tokens-header-name="x-gw-quota-remaining" tokens-consumed-header-name="x-gw-tokens-consumed" retry-after-header-name="retry-after" />
+    <llm-emit-token-metric namespace="contoso-router-lab">
+      <dimension name="API ID" />
+      <dimension name="Operation ID" />
+      <dimension name="Target" value="@((string)context.Variables["target"])" />
+      <dimension name="Caller" value="@((string)context.Variables["caller"])" />
+    </llm-emit-token-metric>
+    <set-body>@{
+      var b = context.Request.Body.As<JObject>(preserveContent: true);
+      var target = (string)context.Variables["target"];
+      var msgs = b["messages"] as JArray ?? new JArray();
+      while (msgs.Count > 24) { msgs.RemoveAt(msgs.Count > 1 && (string)msgs[0]["role"] == "system" ? 1 : 0); }
+      var max = (int?)b["max_completion_tokens"] ?? 4000;
+      max = Math.Max(16, Math.Min(max, 6000));
+      var o = new JObject();
+      if (target == "qwen") {
+        o["model"] = "{{qwen-model}}";
+        o["max_tokens"] = Math.Min(max, 1024);
+      } else if (target == "grok-fast") {
+        o["model"] = target;
+        o["max_tokens"] = max;
+      } else {
+        o["model"] = target;
+        o["max_completion_tokens"] = max;
+      }
+      o["messages"] = msgs;
+      if ((bool)context.Variables["stream"]) {
+        o["stream"] = true;
+        o["stream_options"] = new JObject(new JProperty("include_usage", true));
+      }
+      var effort = (string)context.Variables["effort"];
+      if (effort != "" && target != "qwen") { o["reasoning_effort"] = effort; }
+      if ((bool)context.Variables["isRouter"]) {
+        var mode = (string)context.Variables["mode"];
+        var models = (string)context.Variables["models"];
+        if (mode != "" || models != "") {
+          var rc = new JObject();
+          if (mode != "") { rc["mode"] = mode; }
+          if (models != "") { rc["models"] = new JArray(models.Split(',')); }
+          o["routing_config"] = rc;
+        }
+      }
+      return o.ToString();
+    }</set-body>
+    <choose>
+      <when condition="@((string)context.Variables["target"] == "qwen")">
+        <set-backend-service backend-id="qwen" />
+        <set-header name="x-gate-key" exists-action="override">
+          <value>{{qwen-gate-key}}</value>
+        </set-header>
+      </when>
+      <otherwise>
+        <set-backend-service backend-id="foundry-openai" />
+        <authentication-managed-identity resource="https://cognitiveservices.azure.com" />
+        <choose>
+          <when condition="@((bool)context.Variables["isRouter"] && ((string)context.Variables["mode"] != "" || (string)context.Variables["models"] != ""))">
+            <set-header name="Foundry-Features" exists-action="override">
+              <value>ModelRouterControls=V1Preview</value>
+            </set-header>
+          </when>
+        </choose>
+      </otherwise>
+    </choose>
+    <set-header name="Content-Type" exists-action="override">
+      <value>application/json</value>
+    </set-header>
+    <rewrite-uri template="/chat/completions" copy-unmatched-params="false" />
+  </inbound>
+  <backend>
+    <choose>
+      <when condition="@((bool)context.Variables["stream"])">
+        <!-- Relay events as they arrive. Nothing in outbound reads the body, which would buffer the stream. -->
+        <forward-request timeout="230" buffer-response="false" />
+      </when>
+      <otherwise>
+        <forward-request timeout="180" />
+      </otherwise>
+    </choose>
+  </backend>
+  <outbound>
+    <base />
+    <set-header name="x-gw-target" exists-action="override">
+      <value>@((string)context.Variables["target"])</value>
+    </set-header>
+    <set-header name="x-gw-route" exists-action="override">
+      <value>@{
+        var t = (string)context.Variables["target"];
+        if (!(bool)context.Variables["isRouter"]) { return t == "qwen" ? "self-hosted, no routing" : "direct deployment, no routing"; }
+        var m = (string)context.Variables["mode"]; var l = (string)context.Variables["models"];
+        return (m == "" && l == "") ? "deployment routing settings" : "per request:" + (m != "" ? " mode=" + m : "") + (l != "" ? " models=" + l : "");
+      }</value>
+    </set-header>
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

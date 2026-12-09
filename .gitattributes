@@ -1,1 +1,3 @@
-.github/workflows/*.lock.yml linguist-generated=true
+* text=auto eol=lf
+*.png binary
+*.webp binary

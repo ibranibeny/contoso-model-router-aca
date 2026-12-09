@@ -1,0 +1,70 @@
+<!-- GET /ai/info - the live deployments of both Foundry resources (model, SKU, routing mode and model subset),
+     read from Azure Resource Manager with the gateway's managed identity (Cognitive Services User includes read). -->
+<policies>
+  <inbound>
+    <base />
+    <send-request mode="new" response-variable-name="d1" timeout="20" ignore-error="true">
+      <set-url>https://management.azure.com{{foundry-arm-id}}/deployments?api-version=2025-10-01-preview</set-url>
+      <set-method>GET</set-method>
+      <authentication-managed-identity resource="https://management.azure.com/" />
+    </send-request>
+    <send-request mode="new" response-variable-name="d2" timeout="20" ignore-error="true">
+      <set-url>https://management.azure.com{{media-arm-id}}/deployments?api-version=2025-10-01-preview</set-url>
+      <set-method>GET</set-method>
+      <authentication-managed-identity resource="https://management.azure.com/" />
+    </send-request>
+    <return-response>
+      <set-status code="200" reason="OK" />
+      <set-header name="Content-Type" exists-action="override">
+        <value>application/json</value>
+      </set-header>
+      <set-header name="Cache-Control" exists-action="override">
+        <value>private, max-age=30</value>
+      </set-header>
+      <set-body>@{
+        var ids = new [] { "{{foundry-arm-id}}", "{{media-arm-id}}" };
+        var vars = new [] { "d1", "d2" };
+        var accounts = new JArray();
+        foreach (var i in new [] { 0, 1 }) {
+          var parts = ids[i].Split('/');
+          var a = new JObject();
+          a["name"] = parts[parts.Length - 1];
+          var list = new JArray();
+          var r = (IResponse)context.Variables[vars[i]];
+          if (r != null && r.StatusCode == 200) {
+            var j = JObject.Parse(r.Body.As<string>());
+            var items = j["value"] as JArray ?? new JArray();
+            foreach (var d in items) {
+              var p = d["properties"] as JObject ?? new JObject();
+              var item = new JObject();
+              item["name"] = d["name"];
+              item["model"] = p["model"];
+              item["sku"] = d["sku"];
+              item["routing"] = p["routing"];
+              item["state"] = p["provisioningState"];
+              list.Add(item);
+            }
+          } else {
+            a["error"] = r == null ? "timeout" : ("HTTP " + r.StatusCode.ToString());
+          }
+          a["deployments"] = list;
+          accounts.Add(a);
+        }
+        var o = new JObject();
+        o["gateway"] = "Azure API Management (Basic v2)";
+        o["gatewayRegion"] = context.Deployment.Region;
+        o["accounts"] = accounts;
+        return o.ToString();
+      }</set-body>
+    </return-response>
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>
