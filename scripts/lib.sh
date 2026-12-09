@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARM="https://management.azure.com"
 # Install CLI extensions (containerapp, ...) on first use instead of prompting.
 az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors > /dev/null 2>&1 || true
-export RG LOCATION MEDIA_LOCATION
+export RG LOCATION MEDIA_LOCATION ROOT ARM
 
 step()    { printf '\n== %s ==\n' "$*"; }
 ok()      { printf '  OK  %s\n' "$*"; }
