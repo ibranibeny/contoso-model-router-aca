@@ -104,9 +104,13 @@ resource models 'Microsoft.ApiManagement/aigateways/workspaces/modelProviders/mo
     ] : [
       '/openai/v1/chat/completions'
     ]
+    // modelName is the value the gateway sends in the request's "model" field. Foundry's v1 API expects the
+    // deployment name there, so it is the deployment name (gpt-sol), not the model name (gpt-5.6-sol): with the model
+    // name, Foundry answers 404 DeploymentNotFound (seen in this lab's first smoke test). The model name stays in
+    // displayName and, for automatic model selection, in the alias's selectorModelName.
     deployment: {
       resourceId: '${foundryId}/deployments/${d.name}'
-      modelName: d.model
+      modelName: d.name
       modelVersion: d.version
     }
   }
