@@ -1,9 +1,11 @@
-// Calls from this backend to the model gateways.
-//   Scenario 1 - Azure API Management: keyless. The container app's user-assigned managed identity gets a
-//                Microsoft Entra token and API Management validates it (validate-azure-ad-token).
-//   Scenario 2 - Azure AI Gateway: a runtime API key kept as a Container Apps secret (lab shortcut; production
-//                uses Microsoft Entra ID with roles scoped to an alias).
-// UPSTREAM_BEARER (local runs and tests only) replaces the managed identity token.
+// Calls from this backend to Azure. Keyless: the container app's user-assigned managed identity gets a Microsoft Entra
+// token for each audience and sends it as a bearer token.
+//   chat   Azure AI Gateway, Chat Completions on <gateway>/default/models/openai/v1 (resource https://ai.gateway.azure.com,
+//          role AI Gateway Models User on the gateway's default workspace)
+//   image  the MAI image API of the media Foundry resource (resource https://cognitiveservices.azure.com, role Cognitive
+//          Services User). Image generation isn't one of the AI Gateway's model APIs.
+//   arm    Azure Resource Manager, read-only (Reader), for the Routing setup view
+// UPSTREAM_BEARER (local runs and tests only) replaces the managed identity tokens.
 
 export function createTokenProvider({ resource, clientId, env = process.env, fetchImpl = fetch, now = () => Date.now() }) {
   let cached = null;
@@ -20,7 +22,7 @@ export function createTokenProvider({ resource, clientId, env = process.env, fet
     u.searchParams.set('resource', resource);
     if (clientId) u.searchParams.set('client_id', clientId);
     const r = await fetchImpl(u, { headers: { 'X-IDENTITY-HEADER': header } });
-    if (!r.ok) throw new Error(`Managed identity token request failed: HTTP ${r.status}`);
+    if (!r.ok) throw new Error(`Managed identity token request for ${resource} failed: HTTP ${r.status}`);
     const j = await r.json();
     if (!j.access_token) throw new Error('Managed identity returned no access_token');
     cached = { token: j.access_token, expiresOn: Number(j.expires_on) || Math.floor(now() / 1000) + 600 };
@@ -28,37 +30,45 @@ export function createTokenProvider({ resource, clientId, env = process.env, fet
   };
 }
 
+function unavailable(message) {
+  return Object.assign(new Error(message), { status: 503 });
+}
+
 export function createUpstream(cfg, { env = process.env, fetchImpl = fetch } = {}) {
-  const apimToken = createTokenProvider({
-    resource: cfg.apim.tokenResource,
-    clientId: cfg.identityClientId,
-    env,
-    fetchImpl
-  });
+  const token = (resource) => createTokenProvider({ resource, clientId: cfg.identityClientId, env, fetchImpl });
+  const tokens = {
+    gateway: token(cfg.gateway.tokenResource),
+    media: token(cfg.media.tokenResource),
+    arm: token(cfg.arm.tokenResource)
+  };
 
-  async function apim(path, { method = 'POST', body, signal } = {}) {
-    if (!cfg.apim.enabled) throw Object.assign(new Error('API Management is not configured (APIM_BASE)'), { status: 503 });
-    const token = await apimToken();
-    return fetchImpl(`${cfg.apim.base}${path}`, {
-      method,
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal
-    });
-  }
-
-  async function aigwChat(body, { signal } = {}) {
-    if (!cfg.aigw.enabled) throw Object.assign(new Error('Azure AI Gateway is not configured (AIGW_BASE)'), { status: 503 });
-    const headers = { 'content-type': 'application/json' };
-    if (cfg.aigw.keyHeader === 'api-key') headers['api-key'] = cfg.aigw.apiKey;
-    else headers.authorization = `Bearer ${cfg.aigw.apiKey || env.UPSTREAM_BEARER || ''}`;
-    return fetchImpl(`${cfg.aigw.base}/models/openai/v1/chat/completions`, {
+  async function chat(body, { signal } = {}) {
+    if (!cfg.gateway.enabled) throw unavailable('Azure AI Gateway is not configured (AIGW_BASE)');
+    const t = await tokens.gateway();
+    return fetchImpl(`${cfg.gateway.base}/models/openai/v1/chat/completions`, {
       method: 'POST',
-      headers,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` },
       body: JSON.stringify(body),
       signal
     });
   }
 
-  return { apim, aigwChat };
+  async function image({ deployment, prompt, width, height }, { signal } = {}) {
+    if (!cfg.media.endpoint) throw unavailable('The MAI image endpoint is not configured (MEDIA_ENDPOINT)');
+    const t = await tokens.media();
+    return fetchImpl(`${cfg.media.endpoint}/mai/v1/images/generations`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` },
+      body: JSON.stringify({ model: deployment, prompt, width, height }),
+      signal
+    });
+  }
+
+  // GET on Azure Resource Manager. Only paths built from the resource IDs in the configuration are ever requested.
+  async function arm(pathAndQuery, { signal } = {}) {
+    const t = await tokens.arm();
+    return fetchImpl(`${cfg.arm.base}${pathAndQuery}`, { headers: { authorization: `Bearer ${t}` }, signal });
+  }
+
+  return { chat, image, arm };
 }

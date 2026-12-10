@@ -15,7 +15,7 @@ const ollama = http.createServer(async (req, res) => {
 const ollamaUrl = await listen(ollama);
 
 const child = spawn(process.execPath, [fileURLToPath(new URL('../gate.mjs', import.meta.url))], {
-  env: { ...process.env, PORT: '0', GATE_KEY: KEY, OLLAMA_URL: ollamaUrl },
+  env: { ...process.env, PORT: '0', GATE_KEY: KEY, OLLAMA_URL: ollamaUrl, QWEN_MODEL: 'qwen3:4b-instruct-2507-q4_K_M' },
   stdio: ['ignore', 'pipe', 'inherit']
 });
 const gateUrl = await new Promise((resolve, reject) => {
@@ -35,15 +35,17 @@ test('gate refuses calls without the key', async () => {
   assert.equal(wrong.status, 401);
 });
 
-test('gate forwards chat completions to Ollama with the key', async () => {
+test('gate forwards chat completions to Ollama with the key, always for the baked-in model', async () => {
   const r = await fetch(`${gateUrl}/v1/chat/completions`, {
     method: 'POST',
     headers: { 'x-gate-key': KEY, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'qwen3:4b', messages: [{ role: 'user', content: 'hi' }] })
+    body: JSON.stringify({ model: 'qwen', messages: [{ role: 'user', content: 'hi' }] })
   });
   assert.equal(r.status, 200);
   const j = await r.json();
-  assert.equal(j.model, 'qwen3:4b');
+  assert.equal(j.model, 'qwen3:4b-instruct-2507-q4_K_M');
+  const bad = await fetch(`${gateUrl}/v1/chat/completions`, { method: 'POST', headers: { 'x-gate-key': KEY }, body: 'not json' });
+  assert.equal(bad.status, 400);
 });
 
 test('gate only exposes the OpenAI-compatible chat paths', async () => {

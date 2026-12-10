@@ -14,13 +14,13 @@
       <img src="favicon.svg" alt="" width="36" height="36">
       <div>
         <h1>Contoso AI Chat</h1>
-        <p>Microsoft Foundry model router behind a gateway, served from Azure Container Apps</p>
+        <p>Microsoft Foundry model router behind Azure AI Gateway, served from Azure Container Apps</p>
       </div>
     </div>
     <fieldset class="route-switch">
-      <legend>Gateway</legend>
-      <label><input type="radio" name="route" value="apim" checked> Scenario 1: API Management</label>
-      <label id="route-aigw-label"><input type="radio" name="route" value="aigw"> Scenario 2: AI Gateway</label>
+      <legend>Scenario (both through Azure AI Gateway)</legend>
+      <label id="scenario-1-label"><input type="radio" name="scenario" value="1" checked> 1: Model router deployment (mode set in Foundry)</label>
+      <label id="scenario-2-label"><input type="radio" name="scenario" value="2"> 2: Gateway automatic selection (objective set on the alias)</label>
     </fieldset>
   </header>
 
@@ -35,9 +35,9 @@
     <section id="tab-chat" class="tab active" role="tabpanel" aria-labelledby="tabbtn-chat">
       <div class="controls">
         <label>Target <select id="chat-target"></select></label>
-        <label>Per-request mode (preview)
-          <select id="chat-mode">
-            <option value="">Use the deployment's mode</option>
+        <label>Per-request objective (preview)
+          <select id="chat-objective">
+            <option value="">Use the alias's objective</option>
             <option value="balanced">Balanced</option>
             <option value="quality">Quality</option>
             <option value="cost">Cost</option>
@@ -72,7 +72,9 @@
     </section>
 
     <section id="tab-image" class="tab" role="tabpanel" aria-labelledby="tabbtn-image">
-      <p class="hint">MAI image models in Microsoft Foundry, called through API Management with its managed identity.</p>
+      <p class="hint">MAI image models in Microsoft Foundry, called by the app with its managed identity (no keys). Image
+        generation isn't one of the model APIs that Azure AI Gateway serves, so this tab is the one call that doesn't go
+        through the gateway.</p>
       <label class="block">Prompt
         <textarea id="img-prompt" rows="3" maxlength="1500">An isometric illustration of a glowing router choosing between several AI models, soft Azure blue, clean white background</textarea>
       </label>
@@ -97,8 +99,12 @@
     </section>
 
     <section id="tab-setup" class="tab" role="tabpanel" aria-labelledby="tabbtn-setup">
-      <p class="hint">The live deployments in Microsoft Foundry, read through API Management from Azure Resource Manager.</p>
+      <p class="hint">Where each mode is set, read live from Azure Resource Manager (read-only). Scenario 1: the routing mode
+        is a setting of the Foundry model router deployment. Scenario 2: the objective is a setting of the AI Gateway alias.</p>
       <button type="button" id="setup-refresh" class="ghost">Refresh</button>
+      <h2 class="sub">Azure AI Gateway aliases</h2>
+      <div id="setup-aliases"></div>
+      <h2 class="sub">Microsoft Foundry deployments</h2>
       <div id="setup-body"></div>
     </section>
   </main>

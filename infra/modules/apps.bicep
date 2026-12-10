@@ -1,7 +1,7 @@
 // The two container apps.
-//   ca-chat  chat front end + backend for frontend. Calls API Management with its managed identity (scenario 1)
-//            and the Azure AI Gateway with a runtime key kept as a Container Apps secret (scenario 2).
-//   ca-qwen  Qwen on Ollama (CPU, scale to zero) plus a small gate container. Only API Management holds the gate key.
+//   ca-chat  chat front end + backend for frontend. Calls Azure AI Gateway with its managed identity (Microsoft Entra
+//            token, AI Gateway Models User role) for every chat model, and the MAI image API directly (keyless).
+//   ca-qwen  Qwen on Ollama (CPU, scale to zero) plus a small gate container. Only the AI Gateway holds the gate key.
 param location string
 param tags object
 param envId string
@@ -10,20 +10,22 @@ param identityClientId string
 param acrLoginServer string
 param chatImage string
 param qwenImage string
+param qwenModel string
 @secure()
 param qwenGateKey string
-param apimBase string
-param aigwBase string = ''
-@secure()
-param aigwApiKey string = ''
-param aigwTargets string = ''
+@description('AI Gateway runtime URL with the workspace, for example https://<host>/default.')
+param aigwBase string
+param aigwId string
+@description('Comma-separated aliases the chat app offers.')
+param aigwTargets string
+param foundryId string
+param mediaId string
+param mediaEndpoint string
 param appVersion string = 'dev'
 param minReplicasChat int = 0
 param maxReplicasQwen int = 1
 
-var aigwOn = !empty(aigwBase) && !empty(aigwApiKey)
-
-var chatEnv = concat([
+var chatEnv = [
   {
     name: 'PORT'
     value: '8080'
@@ -37,31 +39,38 @@ var chatEnv = concat([
     value: identityClientId
   }
   {
-    name: 'APIM_BASE'
-    value: apimBase
-  }
-  {
-    name: 'APIM_TOKEN_RESOURCE'
-    value: 'https://cognitiveservices.azure.com'
-  }
-  {
-    name: 'JUDGE_TARGET'
-    value: 'gpt-sol'
-  }
-], aigwOn ? [
-  {
     name: 'AIGW_BASE'
     value: aigwBase
+  }
+  {
+    name: 'AIGW_TOKEN_RESOURCE'
+    value: 'https://ai.gateway.azure.com'
   }
   {
     name: 'AIGW_TARGETS'
     value: aigwTargets
   }
   {
-    name: 'AIGW_API_KEY'
-    secretRef: 'aigw-key'
+    name: 'AIGW_ID'
+    value: aigwId
   }
-] : [])
+  {
+    name: 'FOUNDRY_ID'
+    value: foundryId
+  }
+  {
+    name: 'MEDIA_ID'
+    value: mediaId
+  }
+  {
+    name: 'MEDIA_ENDPOINT'
+    value: mediaEndpoint
+  }
+  {
+    name: 'JUDGE_TARGET'
+    value: 'gpt-sol'
+  }
+]
 
 resource chat 'Microsoft.App/containerApps@2024-03-01' = {
   name: 'ca-chat'
@@ -90,12 +99,6 @@ resource chat 'Microsoft.App/containerApps@2024-03-01' = {
           identity: identityId
         }
       ]
-      secrets: aigwOn ? [
-        {
-          name: 'aigw-key'
-          value: aigwApiKey
-        }
-      ] : []
     }
     template: {
       containers: [
@@ -206,6 +209,10 @@ resource qwen 'Microsoft.App/containerApps@2024-03-01' = {
             {
               name: 'OLLAMA_URL'
               value: 'http://127.0.0.1:11434'
+            }
+            {
+              name: 'QWEN_MODEL'
+              value: qwenModel
             }
           ]
           probes: [

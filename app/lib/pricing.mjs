@@ -13,10 +13,11 @@ export const PRICES = {
 
 const DATE_SUFFIX = /-\d{4}-\d{2}-\d{2}$/;
 
-// "gpt-5.6-luna-2026-07-09" -> "gpt-5.6-luna"; "grok-4.1-fast-reasoning" -> "grok-4-1-fast-reasoning"; qwen tags -> "qwen".
+// "gpt-5.6-luna-2026-07-09" or "gpt-5.6-luna@2026-07-09" (AI Gateway headers) -> "gpt-5.6-luna";
+// "grok-4.1-fast-reasoning" -> "grok-4-1-fast-reasoning"; qwen tags -> "qwen".
 export function normalizeModel(model) {
   if (!model || typeof model !== 'string') return '';
-  let m = model.trim().replace(DATE_SUFFIX, '');
+  let m = model.trim().replace(/@.*$/, '').replace(DATE_SUFFIX, '');
   if (/^qwen/i.test(m)) return 'qwen';
   if (/^grok-4\.1-fast-reasoning$/i.test(m)) m = 'grok-4-1-fast-reasoning';
   const exact = Object.keys(PRICES).find((k) => k.toLowerCase() === m.toLowerCase());

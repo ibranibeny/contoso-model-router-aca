@@ -1,4 +1,4 @@
-// Container registry, the apps' user-assigned identity (AcrPull, and the identity API Management trusts), and the
+// Container registry, the apps' user-assigned identity (AcrPull; the AI Gateway and Foundry trust it), and the
 // Container Apps environment (workload profiles, Consumption).
 param envName string
 param acrName string

@@ -13,6 +13,8 @@ var roles = {
   openAiUser: '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd'
   cognitiveServicesUser: 'a97b65f3-24c7-4388-baec-2e87135dc908'
   azureAiUser: '53ca6127-db72-4b80-b1b0-d745d6d5456d'
+  aiGatewayModelsUser: 'a6b68e3d-a1f0-4c60-8678-237c050cf4ea'
+  reader: 'acdd72a7-3385-48ef-bd42-f606fba81ae7'
 }
 
 // The pipeline may only create or delete assignments of these roles, and only for service principals (managed identities).
@@ -21,6 +23,8 @@ var delegated = join([
   roles.openAiUser
   roles.cognitiveServicesUser
   roles.azureAiUser
+  roles.aiGatewayModelsUser
+  roles.reader
 ], ', ')
 var condition = '((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/write\'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${delegated}} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'})) AND ((!(ActionMatches{\'Microsoft.Authorization/roleAssignments/delete\'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${delegated}} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {\'ServicePrincipal\'}))'
 
@@ -59,9 +63,20 @@ resource rbacAdmin 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.rbacAdministrator)
     principalId: identity.properties.principalId
     principalType: 'ServicePrincipal'
-    description: 'GitHub Actions: assign only AcrPull, Cognitive Services OpenAI User, Cognitive Services User and Azure AI User, only to managed identities.'
+    description: 'GitHub Actions: assign only AcrPull, Cognitive Services OpenAI User, Cognitive Services User, Azure AI User, AI Gateway Models User and Reader, only to managed identities.'
     condition: condition
     conditionVersion: '2.0'
+  }
+}
+
+// Smoke tests and evaluations call the AI Gateway as this identity, with a Microsoft Entra token (no runtime API key).
+resource gatewayModelsUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(resourceGroup().id, identity.id, roles.aiGatewayModelsUser)
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.aiGatewayModelsUser)
+    principalId: identity.properties.principalId
+    principalType: 'ServicePrincipal'
+    description: 'GitHub Actions: call the AI Gateway aliases for smoke tests and evaluations.'
   }
 }
 

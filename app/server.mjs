@@ -1,6 +1,6 @@
 // Contoso AI Chat: static front end + backend for frontend (BFF), built for Azure Container Apps.
-// The browser never talks to a model directly: every call goes through this BFF to a gateway
-// (scenario 1: Azure API Management, scenario 2: Azure AI Gateway). No runtime dependencies.
+// The browser never talks to a model directly: every chat call goes through this BFF to Azure AI Gateway, keyless
+// (managed identity). No API Management, no runtime dependencies.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import { createUpstream } from './lib/upstream.mjs';
 import { estimateCost } from './lib/pricing.mjs';
 import { RateLimiter } from './lib/ratelimit.mjs';
 import {
-  BadRequest, cleanMessages, cleanMode, cleanEffort, cleanModelList, cleanPrompt, pickTarget, LIMITS
+  BadRequest, cleanMessages, cleanMode, cleanPrompt, pickTarget, LIMITS
 } from './lib/validate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -81,70 +81,81 @@ async function upstreamError(r) {
   return err;
 }
 
+// Response headers that say how the gateway routed a request (automatic model selection, preview):
+// x-ms-served-model (model and version that answered), x-ms-model-router-model (model router's pick, name@version),
+// x-ms-model-router-mode (objective used).
+const ROUTING_HEADERS = ['x-ms-served-model', 'x-ms-model-router-model', 'x-ms-model-router-mode', 'x-ms-region', 'x-request-id'];
 function gatewayHeaders(r) {
   const out = {};
-  for (const [k, v] of r.headers) if (k.startsWith('x-gw-')) out[k] = v;
+  for (const k of ROUTING_HEADERS) {
+    const v = r.headers.get(k);
+    if (v) out[k] = v.slice(0, 200);
+  }
   return out;
 }
 
+const IMAGE_SIZES = { '1024x1024': [1024, 1024], '1536x1024': [1536, 1024], '1024x1536': [1024, 1536] };
+const ARM_API = { foundry: '2025-10-01-preview', gateway: '2026-11-01' };
+const last = (id) => String(id || '').split('/').filter(Boolean).pop() || '';
+
 export function createServer(cfg = loadConfig(), deps = {}) {
   const upstream = deps.upstream || createUpstream(cfg);
+  const targets = cfg.gateway.targets;
   const limits = {
     chat: new RateLimiter({ limit: 20, windowMs: 60_000 }),
     compare: new RateLimiter({ limit: 4, windowMs: 60_000 }),
     image: new RateLimiter({ limit: 3, windowMs: 60_000 })
   };
+  let infoCache = null;
 
-  function targetsFor(route) {
-    if (route === 'aigw') return cfg.aigw.targets;
-    return cfg.apim.targets;
-  }
-
-  function buildChat(route, target, messages, opts) {
-    if (route === 'aigw') {
-      const b = { model: target.id, messages };
-      if (opts.stream) { b.stream = true; b.stream_options = { include_usage: true }; }
-      return b;
-    }
-    const b = { target: target.id, messages, stream: Boolean(opts.stream) };
-    if (opts.mode && target.kind === 'router') b.mode = opts.mode;
-    if (opts.models.length && target.kind === 'router') b.models = opts.models;
-    if (opts.effort) b.reasoning_effort = opts.effort;
+  // The request the gateway receives: the alias in "model". A per-request objective (preview) only applies to aliases
+  // with automatic model selection, and the alias must allow the override.
+  function buildChat(target, messages, opts) {
+    const b = { model: target.id, messages };
+    if (opts.stream) { b.stream = true; b.stream_options = { include_usage: true }; }
+    if (opts.objective && target.kind === 'auto') b.auto_model_selection = { objective: opts.objective };
     if (opts.maxTokens) b.max_completion_tokens = opts.maxTokens;
     return b;
   }
 
-  async function callChat(route, body, signal) {
-    return route === 'aigw' ? upstream.aigwChat(body, { signal }) : upstream.apim('/chat', { body, signal });
+  // Model router deployments add the routing fee (unknown until Azure publishes it); automatic model selection has no
+  // routing fee during the preview.
+  function costOf(target, model, usage) {
+    return estimateCost(model, usage, { routerFeePer1MInput: cfg.routerFeePer1MInput, viaRouter: target.kind === 'router' });
   }
 
-  function costOf(route, target, model, usage) {
-    const viaRouter = route === 'apim' && target.kind === 'router';
-    return estimateCost(model, usage, { routerFeePer1MInput: cfg.routerFeePer1MInput, viaRouter });
+  function routingOf(model, headers) {
+    return {
+      servedModel: headers['x-ms-served-model'] || model || '',
+      routerPick: headers['x-ms-model-router-model'] || '',
+      routerMode: headers['x-ms-model-router-mode'] || ''
+    };
   }
 
   // One non-streaming completion, timed. Used by /api/chat (stream=false), /api/compare and the judge.
-  async function complete(route, target, messages, opts = {}) {
+  async function complete(target, messages, opts = {}) {
     const started = performance.now();
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), cfg.upstreamTimeoutMs);
     try {
-      const r = await callChat(route, buildChat(route, target, messages, { ...opts, stream: false, models: opts.models || [] }), ac.signal);
+      const r = await upstream.chat(buildChat(target, messages, { ...opts, stream: false }), { signal: ac.signal });
       if (!r.ok) throw await upstreamError(r);
       const j = await r.json();
       const latencyMs = Math.round(performance.now() - started);
       const model = j.model || '';
+      const gateway = gatewayHeaders(r);
       return {
-        route,
         target: target.id,
+        kind: target.kind,
         model,
+        ...routingOf(model, gateway),
         content: j.choices?.[0]?.message?.content ?? '',
         finishReason: j.choices?.[0]?.finish_reason ?? null,
         usage: j.usage || null,
         latencyMs,
-        cost: costOf(route, target, model, j.usage),
+        cost: costOf(target, model, j.usage),
         routerDetails: j.model_selection_details || null,
-        gateway: gatewayHeaders(r)
+        gateway
       };
     } finally {
       clearTimeout(timer);
@@ -156,27 +167,25 @@ export function createServer(cfg = loadConfig(), deps = {}) {
     const rl = limits.chat.take(ip);
     if (!rl.ok) return send(res, 429, { error: 'rate_limited', retryAfterSec: rl.retryAfterSec }, { 'retry-after': String(rl.retryAfterSec) });
     const b = await readJson(req);
-    const route = b.route === 'aigw' ? 'aigw' : 'apim';
-    const target = pickTarget(targetsFor(route), b.target);
+    const target = pickTarget(targets, b.target);
     const messages = cleanMessages(b.messages);
     const opts = {
-      mode: cleanMode(b.mode),
-      models: cleanModelList(b.models),
-      effort: cleanEffort(b.reasoningEffort),
+      objective: cleanMode(b.objective, 'objective'),
       maxTokens: Number.isInteger(b.maxTokens) ? Math.min(Math.max(b.maxTokens, 16), 6000) : 0,
       stream: b.stream === true
     };
     if (!opts.stream) {
-      const out = await complete(route, target, messages, opts);
-      log({ evt: 'chat', route, target: target.id, model: out.model, ms: out.latencyMs, usage: out.usage });
+      const out = await complete(target, messages, opts);
+      log({ evt: 'chat', target: target.id, model: out.model, pick: out.routerPick, ms: out.latencyMs, usage: out.usage });
       return send(res, 200, out);
     }
 
     const started = performance.now();
     const ac = new AbortController();
     req.on('close', () => { if (!res.writableEnded) ac.abort(); });
-    const r = await callChat(route, buildChat(route, target, messages, opts), ac.signal);
+    const r = await upstream.chat(buildChat(target, messages, opts), { signal: ac.signal });
     if (!r.ok) throw await upstreamError(r);
+    const gateway = gatewayHeaders(r);
     res.writeHead(200, {
       ...SECURITY_HEADERS,
       'content-type': 'text/event-stream; charset=utf-8',
@@ -214,20 +223,21 @@ export function createServer(cfg = loadConfig(), deps = {}) {
     const latencyMs = Math.round(performance.now() - started);
     const meta = {
       type: 'meta',
-      route,
       target: target.id,
+      kind: target.kind,
       model,
+      ...routingOf(model, gateway),
       usage,
       latencyMs,
       firstTokenMs,
-      cost: costOf(route, target, model, usage),
+      cost: costOf(target, model, usage),
       routerDetails: details,
-      gateway: gatewayHeaders(r)
+      gateway
     };
     res.write(`data: ${JSON.stringify(meta)}\n\n`);
     res.write('data: [DONE]\n\n');
     res.end();
-    log({ evt: 'chat-stream', route, target: target.id, model, ms: latencyMs, usage });
+    log({ evt: 'chat-stream', target: target.id, model, pick: meta.routerPick, ms: latencyMs, usage });
   }
 
   const JUDGE_SYSTEM = [
@@ -248,15 +258,15 @@ export function createServer(cfg = loadConfig(), deps = {}) {
     }
   }
 
-  async function judge(route, prompt, results) {
-    const judgeTarget = cfg.apim.targets.find((t) => t.id === cfg.judgeTarget);
-    if (!judgeTarget || !cfg.apim.enabled) return { error: 'judge target is not available' };
+  async function judge(prompt, results) {
+    const judgeTarget = targets.find((t) => t.id === cfg.judgeTarget);
+    if (!judgeTarget || !cfg.gateway.enabled) return { error: 'judge target is not available' };
     const ok = results.filter((x) => x.ok);
-    const labels = 'ABCDEFGH';
-    const order = ok.map((x, i) => ({ x, r: Math.random(), i })).sort((a, b) => a.r - b.r).map((o) => o.x);
+    const labels = 'ABCDEFGHIJ';
+    const order = ok.map((x) => ({ x, r: Math.random() })).sort((a, b) => a.r - b.r).map((o) => o.x);
     const map = new Map(order.map((x, i) => [labels[i], x.target]));
     const answers = order.map((x, i) => `Answer ${labels[i]}:\n${x.content}`).join('\n\n---\n\n');
-    const out = await complete('apim', judgeTarget, [
+    const out = await complete(judgeTarget, [
       { role: 'system', content: JUDGE_SYSTEM },
       { role: 'user', content: `Question:\n${prompt}\n\n${answers}` }
     ], { maxTokens: 900 });
@@ -279,20 +289,17 @@ export function createServer(cfg = loadConfig(), deps = {}) {
     const system = typeof b.system === 'string' && b.system.trim() ? cleanPrompt(b.system, 2000) : '';
     const wanted = Array.isArray(b.targets) ? b.targets : [];
     if (wanted.length === 0 || wanted.length > LIMITS.compareTargets) throw new BadRequest(`choose 1 to ${LIMITS.compareTargets} targets`);
-    const jobs = wanted.map((w) => {
-      const route = w && w.route === 'aigw' ? 'aigw' : 'apim';
-      return { route, target: pickTarget(targetsFor(route), w && w.target) };
-    });
+    const jobs = [...new Set(wanted.map((w) => (typeof w === 'string' ? w : w && w.target)))].map((id) => pickTarget(targets, id));
     const messages = system ? [{ role: 'system', content: system }, { role: 'user', content: prompt }] : [{ role: 'user', content: prompt }];
-    const settled = await Promise.allSettled(jobs.map((j) => complete(j.route, j.target, messages)));
+    const settled = await Promise.allSettled(jobs.map((t) => complete(t, messages)));
     const results = settled.map((s, i) => (s.status === 'fulfilled'
       ? { ok: true, ...s.value }
-      : { ok: false, route: jobs[i].route, target: jobs[i].target.id, error: String(s.reason?.message || s.reason).slice(0, 400) }));
+      : { ok: false, target: jobs[i].id, kind: jobs[i].kind, error: String(s.reason?.message || s.reason).slice(0, 400) }));
     let judgement = null;
     if (b.judge === true && results.some((r) => r.ok)) {
-      try { judgement = await judge('apim', prompt, results); } catch (e) { judgement = { error: String(e.message).slice(0, 300) }; }
+      try { judgement = await judge(prompt, results); } catch (e) { judgement = { error: String(e.message).slice(0, 300) }; }
     }
-    log({ evt: 'compare', targets: jobs.map((j) => `${j.route}:${j.target.id}`), models: results.map((r) => r.model || r.error) });
+    log({ evt: 'compare', targets: jobs.map((t) => t.id), models: results.map((r) => r.model || r.error) });
     return send(res, 200, { prompt, results, judge: judgement });
   }
 
@@ -301,34 +308,86 @@ export function createServer(cfg = loadConfig(), deps = {}) {
     if (!rl.ok) return send(res, 429, { error: 'rate_limited', retryAfterSec: rl.retryAfterSec }, { 'retry-after': String(rl.retryAfterSec) });
     const b = await readJson(req);
     const prompt = cleanPrompt(b.prompt);
-    const size = ['1024x1024', '1536x1024', '1024x1536'].includes(b.size) ? b.size : '1024x1024';
-    const quality = b.quality === 'standard' ? 'standard' : 'flash';
+    const size = Object.hasOwn(IMAGE_SIZES, b.size) ? b.size : '1024x1024';
+    const [width, height] = IMAGE_SIZES[size];
+    const deployment = b.quality === 'standard' ? 'mai-image' : 'mai-image-flash';
     const started = performance.now();
-    const r = await upstream.apim('/image', { body: { prompt, size, quality } });
-    if (!r.ok) throw await upstreamError(r);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), cfg.upstreamTimeoutMs);
+    try {
+      const r = await upstream.image({ deployment, prompt, width, height }, { signal: ac.signal });
+      if (!r.ok) throw await upstreamError(r);
+      const j = await r.json();
+      const b64 = j.data?.[0]?.b64_json;
+      if (!b64) throw Object.assign(new Error('The image model returned no image'), { status: 502 });
+      const latencyMs = Math.round(performance.now() - started);
+      log({ evt: 'image', model: deployment, ms: latencyMs, size });
+      return send(res, 200, { model: deployment, size, latencyMs, b64 });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function armList(id, apiVersion, suffix = '') {
+    if (!id) return { error: 'not configured' };
+    const r = await upstream.arm(`${id}${suffix}?api-version=${apiVersion}`);
+    if (!r.ok) return { error: `HTTP ${r.status}` };
     const j = await r.json();
-    const b64 = j.data?.[0]?.b64_json;
-    if (!b64) throw Object.assign(new Error('The image model returned no image'), { status: 502 });
-    const latencyMs = Math.round(performance.now() - started);
-    log({ evt: 'image', model: r.headers.get('x-gw-model'), ms: latencyMs, size });
-    return send(res, 200, { model: r.headers.get('x-gw-model') || quality, size, latencyMs, b64 });
+    return { value: Array.isArray(j.value) ? j.value : [] };
+  }
+
+  // The live routing settings, read from Azure Resource Manager: where each mode or objective is set.
+  async function readInfo() {
+    const [fdy, media, aliases] = await Promise.all([
+      armList(cfg.arm.foundryId, ARM_API.foundry, '/deployments'),
+      armList(cfg.arm.mediaId, ARM_API.foundry, '/deployments'),
+      armList(cfg.arm.gatewayId, ARM_API.gateway, '/workspaces/default/aliases')
+    ]);
+    const deployments = [];
+    for (const [account, list] of [[last(cfg.arm.foundryId), fdy], [last(cfg.arm.mediaId), media]]) {
+      for (const d of list.value || []) {
+        const p = d.properties || {};
+        deployments.push({
+          account,
+          name: d.name,
+          model: p.model?.name || '',
+          version: p.model?.version || '',
+          sku: d.sku?.name || '',
+          capacity: d.sku?.capacity ?? null,
+          routing: p.routing ? { mode: p.routing.mode || 'balanced', models: (p.routing.models || []).map((m) => m.name) } : null,
+          state: p.provisioningState || ''
+        });
+      }
+    }
+    const gatewayAliases = (aliases.value || []).map((a) => {
+      const p = a.properties || {};
+      return {
+        name: p.aliasName || a.name,
+        backends: (p.backendModels || []).map((m) => last(m.resourceId)),
+        selectors: (p.backendModels || []).map((m) => m.selectorModelName).filter(Boolean),
+        objective: p.autoModelSelection?.objective || '',
+        overrides: p.autoModelSelection?.allowedRequestOverrides || [],
+        selectionOrder: p.selectionOrder || [],
+        policies: (p.policies || []).map((x) => ({ type: x.type, count: x.count, period: x.period, counterKey: x.counterKey }))
+      };
+    });
+    const errors = Object.entries({ foundry: fdy, media, aliases }).filter(([, v]) => v.error).map(([k, v]) => `${k}: ${v.error}`);
+    return { gateway: last(cfg.arm.gatewayId), deployments, aliases: gatewayAliases, errors, readAt: new Date().toISOString() };
   }
 
   async function handleInfo(_req, res) {
-    const r = await upstream.apim('/info', { method: 'GET' });
-    if (!r.ok) throw await upstreamError(r);
-    return send(res, 200, await r.json(), { 'cache-control': 'private, max-age=30' });
+    if (!infoCache || Date.now() - infoCache.at > 30_000) infoCache = { at: Date.now(), data: await readInfo() };
+    return send(res, 200, infoCache.data, { 'cache-control': 'private, max-age=30' });
   }
 
   function handleConfig(_req, res) {
     return send(res, 200, {
       version: cfg.version,
-      routes: {
-        apim: { enabled: cfg.apim.enabled, targets: cfg.apim.targets },
-        aigw: { enabled: cfg.aigw.enabled, targets: cfg.aigw.targets }
-      },
+      gateway: { enabled: cfg.gateway.enabled, name: last(cfg.gateway.id) },
+      targets,
       judgeTarget: cfg.judgeTarget,
       routerFeeKnown: cfg.routerFeePer1MInput !== null,
+      image: Boolean(cfg.media.endpoint),
       limits: LIMITS
     });
   }
@@ -389,7 +448,7 @@ if (isMain) {
   const cfg = loadConfig();
   const server = createServer(cfg);
   server.requestTimeout = 0;
-  server.listen(cfg.port, () => log({ evt: 'listening', port: cfg.port, apim: cfg.apim.enabled, aigw: cfg.aigw.enabled, version: cfg.version }));
+  server.listen(cfg.port, () => log({ evt: 'listening', port: cfg.port, gateway: cfg.gateway.enabled, targets: cfg.gateway.targets.length, version: cfg.version }));
   const stop = () => server.close(() => process.exit(0));
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

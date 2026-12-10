@@ -1,11 +1,14 @@
-// Contoso model router lab - everything except the model deployments (scripts/models.sh) and the Azure AI Gateway
-// (scripts/aigateway.sh, scenario 2), which use APIs that change by region, subscription and preview status.
+// Contoso model router lab - Azure AI Gateway only (no API Management).
+// Everything except the model deployments, which scripts/models.sh makes because the model router pool and model access
+// differ by region and subscription.
 //
-// Pass 1 (deployApps=false): monitoring, Foundry x2, registry, identity, Container Apps environment, API Management.
-// Pass 2 (deployApps=true):  the same, plus the two container apps with the images built by the pipeline.
+// Pass 1 (deployApps=false): monitoring, Foundry x2, registry, identity, Container Apps environment, and the Azure AI
+//                            Gateway with its roles (the gateway takes a few minutes to activate, so it starts early).
+// Pass 2 (deployApps=true):  the same, plus the gateway's model providers, models and aliases (they need the model
+//                            deployments and the Qwen app's address) and the two container apps.
 targetScope = 'resourceGroup'
 
-@description('Region for Foundry (model router, GPT, Grok), API Management and Container Apps.')
+@description('Region for Foundry (model router, GPT, Grok), Azure AI Gateway and Container Apps.')
 param location string = resourceGroup().location
 
 @description('Region for the second Foundry resource that hosts the MAI image models.')
@@ -14,13 +17,7 @@ param mediaLocation string = 'eastus'
 @description('Suffix that keeps globally unique names unique.')
 param suffix string = take(uniqueString(resourceGroup().id), 5)
 
-@description('Publisher e-mail shown in API Management.')
-param publisherEmail string
-
-@description('Client ID of the GitHub Actions identity: API Management lets it call the models for smoke tests and evaluations.')
-param ciClientId string
-
-@description('false on the first pass (before the images exist), true afterwards.')
+@description('false on the first pass (before the model deployments and images exist), true afterwards.')
 param deployApps bool = false
 
 @description('Chat app image, for example crrouterabcde.azurecr.io/chat:<git sha>.')
@@ -33,18 +30,14 @@ param qwenImage string = ''
 param qwenModel string = 'qwen3:4b-instruct-2507-q4_K_M'
 
 @secure()
-@description('Shared key between API Management and the Qwen gate container (32+ characters).')
-param qwenGateKey string
+@description('Key that only the AI Gateway sends to the Qwen gate container (32+ characters).')
+param qwenGateKey string = ''
 
-@description('Scenario 2: AI Gateway base URL with the workspace, for example https://<host>/default. Empty = not set up.')
-param aigwBase string = ''
+@description('Deployments of the main Foundry resource, read by scripts/deploy-infra.sh before pass 2: [{ name, model, version }].')
+param foundryDeployments array = []
 
-@secure()
-@description('Scenario 2: AI Gateway runtime key for the chat app.')
-param aigwApiKey string = ''
-
-@description('Scenario 2: AI Gateway aliases the chat app offers.')
-param aigwTargets string = 'auto-balanced,auto-quality,auto-cost'
+@description('Tokens per minute for each caller identity, on every alias.')
+param tokensPerMinute int = 60000
 
 @description('Shown in the chat app footer.')
 param appVersion string = 'dev'
@@ -64,7 +57,7 @@ var names = {
   foundry: 'fdy-router-${suffix}'
   media: 'fdy-media-${suffix}'
   project: 'proj-router-lab'
-  apim: 'apim-router-${suffix}'
+  aigw: 'aigw-router-${suffix}'
   acr: 'crrouter${suffix}'
   env: 'cae-router-${suffix}'
   identity: 'id-aca-${suffix}'
@@ -111,21 +104,36 @@ module acaEnv 'modules/aca-env.bicep' = {
   }
 }
 
-module apim 'modules/apim.bicep' = {
-  name: 'apim'
+module aigw 'modules/aigateway.bicep' = {
+  name: 'aigateway'
   params: {
-    name: names.apim
+    name: names.aigw
     location: location
     tags: tags
-    publisherEmail: publisherEmail
     foundryName: foundry.outputs.name
+    appsPrincipalId: acaEnv.outputs.identityPrincipalId
+  }
+}
+
+module appRoles 'modules/app-roles.bicep' = {
+  name: 'app-roles'
+  params: {
     mediaName: media.outputs.name
-    appInsightsName: monitoring.outputs.appInsightsName
-    chatClientId: acaEnv.outputs.identityClientId
-    ciClientId: ciClientId
-    qwenBaseUrl: deployApps ? 'https://ca-qwen.${acaEnv.outputs.defaultDomain}/v1' : ''
+    appsPrincipalId: acaEnv.outputs.identityPrincipalId
+  }
+}
+
+module routes 'modules/aigateway-routes.bicep' = if (deployApps) {
+  name: 'aigateway-routes'
+  params: {
+    gatewayName: aigw.outputs.name
+    foundryId: foundry.outputs.id
+    foundryEndpoint: foundry.outputs.endpoint
+    foundryDeployments: foundryDeployments
+    qwenBaseUrl: 'https://ca-qwen.${acaEnv.outputs.defaultDomain}'
     qwenModel: qwenModel
     qwenGateKey: qwenGateKey
+    tokensPerMinute: tokensPerMinute
   }
 }
 
@@ -140,28 +148,29 @@ module apps 'modules/apps.bicep' = if (deployApps) {
     acrLoginServer: acaEnv.outputs.acrLoginServer
     chatImage: chatImage
     qwenImage: qwenImage
+    qwenModel: qwenModel
     qwenGateKey: qwenGateKey
-    apimBase: 'https://${names.apim}.azure-api.net/ai'
-    aigwBase: aigwBase
-    aigwApiKey: aigwApiKey
-    aigwTargets: aigwTargets
+    aigwBase: '${aigw.outputs.url}/default'
+    aigwId: aigw.outputs.id
+    aigwTargets: join(routes!.outputs.aliasNames, ',')
+    foundryId: foundry.outputs.id
+    mediaId: media.outputs.id
+    mediaEndpoint: 'https://${media.outputs.name}.services.ai.azure.com'
     appVersion: appVersion
     minReplicasChat: minReplicasChat
   }
-  dependsOn: [
-    apim
-  ]
 }
 
 output foundryName string = foundry.outputs.name
 output foundryEndpoint string = foundry.outputs.endpoint
 output mediaName string = media.outputs.name
-output apimName string = apim.outputs.name
-output apimGatewayUrl string = apim.outputs.gatewayUrl
+output aigwName string = aigw.outputs.name
+output aigwUrl string = aigw.outputs.url
 output acrName string = acaEnv.outputs.acrName
 output acrLoginServer string = acaEnv.outputs.acrLoginServer
 output envName string = acaEnv.outputs.envName
 output appsIdentityClientId string = acaEnv.outputs.identityClientId
+output aliases array = deployApps ? routes!.outputs.aliasNames : []
 output chatUrl string = deployApps ? 'https://${apps!.outputs.chatFqdn}' : ''
 output qwenUrl string = deployApps ? 'https://${apps!.outputs.qwenFqdn}' : ''
 output suffix string = suffix

@@ -1,12 +1,14 @@
 // Qwen gate: runs next to Ollama in the same Container Apps replica (they share localhost).
-// Only API Management knows the gate key (a named value that the deployment keeps in sync with this app's secret),
-// so the public ingress of this app answers nobody else. Ollama itself listens on 127.0.0.1 only.
+// Only Azure AI Gateway knows the gate key (the custom model provider's secret header, which the deployment keeps in
+// sync with this app's secret), so the public ingress of this app answers nobody else. Ollama listens on 127.0.0.1 only.
+// The gateway sends its own model name; the gate always asks Ollama for the one model baked into the image (QWEN_MODEL).
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 
 const PORT = Number(process.env.PORT || 8080);
 const KEY = Buffer.from(process.env.GATE_KEY || '', 'utf8');
 const OLLAMA = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+const MODEL = process.env.QWEN_MODEL || '';
 const MAX_BODY = 256 * 1024;
 
 function keyOk(value) {
@@ -38,12 +40,20 @@ const server = http.createServer(async (req, res) => {
       if (size > MAX_BODY) return reply(res, 413, { error: 'too_large' });
       chunks.push(c);
     }
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    } catch {
+      return reply(res, 400, { error: 'body must be JSON' });
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(res, 400, { error: 'body must be a JSON object' });
+    if (MODEL) body.model = MODEL;
     const ac = new AbortController();
     req.on('close', () => { if (!res.writableEnded) ac.abort(); });
     const r = await fetch(`${OLLAMA}${pathname}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: Buffer.concat(chunks),
+      body: JSON.stringify(body),
       signal: ac.signal
     });
     res.writeHead(r.status, {

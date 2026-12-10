@@ -1,5 +1,5 @@
 // Fixed-window limiter per client key. In-memory, per replica: a cost guard for the demo, not a security boundary
-// (API Management enforces the token limits and quotas).
+// (Azure AI Gateway enforces the token limits per caller identity).
 export class RateLimiter {
   constructor({ limit, windowMs, now = () => Date.now() }) {
     this.limit = limit;

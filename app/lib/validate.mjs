@@ -9,7 +9,7 @@ export class BadRequest extends Error {
 const ROLES = new Set(['system', 'user', 'assistant']);
 const MODES = new Set(['balanced', 'quality', 'cost']);
 const EFFORTS = new Set(['low', 'medium', 'high']);
-export const LIMITS = { messages: 24, contentChars: 8000, promptChars: 1500, compareTargets: 6, modelOverrides: 8 };
+export const LIMITS = { messages: 24, contentChars: 8000, promptChars: 1500, compareTargets: 8, modelOverrides: 8 };
 
 export function cleanMessages(messages) {
   if (!Array.isArray(messages) || messages.length === 0) throw new BadRequest('messages must be a non-empty array');
@@ -23,9 +23,9 @@ export function cleanMessages(messages) {
   });
 }
 
-export function cleanMode(mode) {
+export function cleanMode(mode, name = 'mode') {
   if (mode === undefined || mode === null || mode === '') return '';
-  if (!MODES.has(mode)) throw new BadRequest('mode must be balanced, quality or cost');
+  if (!MODES.has(mode)) throw new BadRequest(`${name} must be balanced, quality or cost`);
   return mode;
 }
 

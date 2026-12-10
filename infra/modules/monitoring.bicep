@@ -1,5 +1,5 @@
-// Log Analytics (Container Apps logs) and workspace-based Application Insights (API Management gateway logs and
-// the token metrics that the llm-emit-token-metric policy writes).
+// Log Analytics (Container Apps logs) and workspace-based Application Insights (chat app telemetry; connect it to the
+// Azure AI Gateway in its portal under Monitoring to see routing traces).
 param lawName string
 param appInsightsName string
 param location string

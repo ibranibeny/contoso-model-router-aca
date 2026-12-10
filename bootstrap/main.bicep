@@ -3,8 +3,9 @@
 //   - the user-assigned managed identity that GitHub Actions signs in as (OpenID Connect, no secrets)
 //   - federated credentials for the "production" environment and the main branch of this repository only
 //   - Contributor on the resource group, plus Role Based Access Control Administrator limited by an ABAC condition to
-//     the four roles the templates assign (AcrPull, Cognitive Services OpenAI User, Cognitive Services User,
-//     Azure AI User) and to service principals (managed identities) only.
+//     the roles the templates assign (AcrPull, Cognitive Services OpenAI User, Cognitive Services User, Azure AI User,
+//     AI Gateway Models User, Reader) and to service principals (managed identities) only
+//   - AI Gateway Models User on the resource group, so smoke tests and evaluations can call the gateway keylessly
 targetScope = 'subscription'
 
 param location string = 'eastus2'

@@ -1,6 +1,7 @@
-# Chooses the routing mode with data: runs scripts/prompts/eval-set.json through the three model router deployments,
-# the quality baseline and (optionally) the AI Gateway aliases, scores every answer with an LLM judge and publishes
-# report.md + results.json to the evidence branch (evaluations/<timestamp>/).
+# Chooses the routing mode with data: runs scripts/prompts/eval-set.json through Azure AI Gateway to the three model
+# router deployments (scenario 1), the three automatic model selection aliases (scenario 2) and the quality baseline,
+# scores every answer with an LLM judge and publishes report.md + results.json to the evidence branch
+# (evaluations/<timestamp>/).
 name: Evaluate routing modes
 
 on:
@@ -11,10 +12,6 @@ on:
       limit:
         description: 'Number of prompts to run (0 = all)'
         default: '0'
-      aigateway:
-        description: 'Include the AI Gateway aliases with automatic model selection'
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -48,18 +45,12 @@ jobs:
       - name: Run the evaluation
         env:
           LIMIT: ${{ github.event.client_payload.limit || inputs.limit }}
-          WITH_AIGW: ${{ github.event_name == 'repository_dispatch' && 'true' || inputs.aigateway }}
         run: |
           source scripts/lib.sh
           load_names
-          export APIM_BASE="$APIM_GATEWAY/ai"
-          APIM_TOKEN="$(az account get-access-token --resource https://cognitiveservices.azure.com --query accessToken -o tsv)"
-          echo "::add-mask::$APIM_TOKEN"
-          export APIM_TOKEN
-          if [ "$WITH_AIGW" = "true" ]; then
-            aigw_settings || true
-            export AIGW_KEY="${AIGW_API_KEY:-}"
-          fi
+          AIGW_TOKEN="$(gw_token)"
+          mask "$AIGW_TOKEN"
+          export AIGW_TOKEN AIGW_BASE
           case "$LIMIT" in ''|*[!0-9]*) LIMIT=0 ;; esac
           node scripts/evaluate-modes.mjs --out out/eval --limit "$LIMIT"
           cat out/eval/report.md >> "$GITHUB_STEP_SUMMARY"

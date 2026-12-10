@@ -60,3 +60,5 @@ th { background: var(--chip); font-weight: 600; }
 .image-out img { max-width: 100%; border-radius: var(--radius); box-shadow: var(--shadow); }
 footer { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; padding: 12px 24px; color: var(--muted); font-size: .8rem; border-top: 1px solid var(--line); background: var(--panel); }
 @media (max-width: 640px) { .msg { max-width: 100%; } .composer { flex-direction: column; } }
+h2.sub { font-size: 1rem; margin: 18px 0 6px; }
+optgroup { font-weight: 600; }

@@ -3,7 +3,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const state = { config: null, route: 'apim', messages: [], busy: false };
+const state = { config: null, scenario: 1, messages: [], busy: false };
 
 const PRESETS = [
   { label: 'Greeting', text: 'Say hello to our new team member Dewi in one friendly sentence, in Bahasa Indonesia.' },
@@ -34,9 +34,10 @@ function fmtUsd(cost) {
 function badgesFor(meta) {
   const b = el('div', { class: 'badges' });
   if (meta.model) b.append(el('span', { class: 'badge model', text: meta.model }));
-  if (meta.target) b.append(el('span', { class: 'badge', text: `target ${meta.target}` }));
+  if (meta.target) b.append(el('span', { class: 'badge', text: `alias ${meta.target}` }));
+  if (meta.routerMode) b.append(el('span', { class: 'badge', text: `objective ${meta.routerMode}` }));
+  if (meta.routerPick) b.append(el('span', { class: 'badge', text: `model router picked ${meta.routerPick}` }));
   if (meta.routerDetails?.model_router_details?.mode) b.append(el('span', { class: 'badge', text: `mode ${meta.routerDetails.model_router_details.mode}` }));
-  if (meta.gateway?.['x-gw-route']) b.append(el('span', { class: 'badge', text: meta.gateway['x-gw-route'] }));
   if (meta.usage) b.append(el('span', { class: 'badge', text: `${meta.usage.prompt_tokens ?? '?'} in / ${meta.usage.completion_tokens ?? '?'} out tokens` }));
   if (typeof meta.latencyMs === 'number') b.append(el('span', { class: 'badge', text: `${(meta.latencyMs / 1000).toFixed(2)} s` }));
   if (typeof meta.firstTokenMs === 'number') b.append(el('span', { class: 'badge', text: `first token ${(meta.firstTokenMs / 1000).toFixed(2)} s` }));
@@ -44,26 +45,40 @@ function badgesFor(meta) {
   return b;
 }
 
-function targets(route) {
-  return state.config?.routes?.[route]?.targets || [];
+function allTargets() {
+  return state.config?.targets || [];
+}
+
+function targets() {
+  return allTargets().filter((t) => t.scenario === state.scenario || t.scenario === 0);
+}
+
+function labelOf(id) {
+  return allTargets().find((t) => t.id === id)?.label || id;
 }
 
 function fillTargetSelect() {
   const sel = $('chat-target');
-  sel.replaceChildren(...targets(state.route).map((t) => el('option', { value: t.id, text: t.label })));
+  const scenarioTargets = targets().filter((t) => t.scenario !== 0);
+  const direct = targets().filter((t) => t.scenario === 0);
+  const group = (label, list) => el('optgroup', { label }, ...list.map((t) => el('option', { value: t.id, text: `${t.id} - ${t.label}` })));
+  sel.replaceChildren(
+    group(state.scenario === 1 ? 'Scenario 1: model router deployments' : 'Scenario 2: gateway automatic selection', scenarioTargets),
+    group('Direct models (baselines)', direct));
   updateHint();
 }
 
 function updateHint() {
-  const t = targets(state.route).find((x) => x.id === $('chat-target').value);
-  const modeSel = $('chat-mode');
-  modeSel.disabled = !(state.route === 'apim' && t?.kind === 'router');
+  const t = allTargets().find((x) => x.id === $('chat-target').value);
+  const objSel = $('chat-objective');
+  objSel.disabled = !(t?.kind === 'auto');
+  if (objSel.disabled) objSel.value = '';
   let hint = '';
-  if (!t) hint = 'This gateway has no targets configured yet.';
-  else if (t.kind === 'router') hint = `Model router deployment "${t.id}" - its routing mode is set on the deployment. The per-request mode (preview) overrides it for one call.`;
-  else if (t.kind === 'auto') hint = `AI Gateway alias "${t.id}": model router ranks the alias's models for each prompt and the gateway serves the request from your own deployment.`;
-  else if (t.kind === 'selfhosted') hint = 'Qwen runs in a container on Azure Container Apps (Ollama). It is not in the model router pool, so the gateway routes to it directly.';
-  else hint = `A direct model deployment ("${t.id}"), no routing.`;
+  if (!t) hint = 'The gateway has no aliases configured yet.';
+  else if (t.kind === 'router') hint = `AI Gateway alias "${t.id}" -> a Microsoft Foundry model router deployment whose routing mode is ${t.mode}. The mode is a setting of the deployment; the model router picks a model from its subset for every prompt.`;
+  else if (t.kind === 'auto') hint = `AI Gateway alias "${t.id}" with automatic model selection (preview), objective ${t.mode}: model router ranks the alias's models for each prompt and the gateway calls your own deployment of the winner. The per-request objective overrides the alias's for one call.`;
+  else if (t.kind === 'selfhosted') hint = 'AI Gateway alias "qwen" -> a custom model provider: Qwen on Azure Container Apps (Ollama, CPU, scales to zero, so the first answer can take a few minutes). Qwen is not in the model router pool.';
+  else hint = `AI Gateway alias "${t.id}" -> one model deployment, no routing.`;
   $('chat-hint').textContent = hint;
 }
 
@@ -102,12 +117,11 @@ async function sendChat(ev) {
   const bubble = addMessage('assistant', '');
   const textNode = bubble.querySelector('.text');
   const body = {
-    route: state.route,
     target: $('chat-target').value,
     messages: state.messages,
     stream: $('chat-stream').checked
   };
-  if (!$('chat-mode').disabled && $('chat-mode').value) body.mode = $('chat-mode').value;
+  if (!$('chat-objective').disabled && $('chat-objective').value) body.objective = $('chat-objective').value;
   try {
     const r = await api('/api/chat', body);
     if (!body.stream) {
@@ -154,26 +168,19 @@ async function sendChat(ev) {
 
 function buildCompareTargets() {
   const box = $('cmp-targets');
-  box.replaceChildren(el('legend', { text: 'Send the same prompt to' }));
-  const defaults = new Set(['apim:router-balanced', 'apim:router-quality', 'apim:router-cost', 'apim:gpt-sol']);
-  for (const route of ['apim', 'aigw']) {
-    if (!state.config?.routes?.[route]?.enabled) continue;
-    for (const t of targets(route)) {
-      if (t.kind === 'selfhosted') continue;
-      const id = `${route}:${t.id}`;
-      const cb = el('input', { type: 'checkbox', value: id });
-      cb.checked = defaults.has(id) || (route === 'aigw' && t.kind === 'auto');
-      box.append(el('label', { class: 'check' }, cb, `${route === 'apim' ? 'APIM' : 'AI Gateway'} · ${t.id}`));
-    }
+  box.replaceChildren(el('legend', { text: 'Send the same prompt to (max 8)' }));
+  const defaults = new Set(['router-balanced', 'router-quality', 'router-cost', 'auto-balanced', 'auto-quality', 'auto-cost', 'gpt-sol']);
+  for (const t of allTargets()) {
+    if (t.kind === 'selfhosted') continue;
+    const cb = el('input', { type: 'checkbox', value: t.id });
+    cb.checked = defaults.has(t.id);
+    box.append(el('label', { class: 'check' }, cb, `${t.id}`));
   }
 }
 
 async function runCompare() {
   const prompt = $('cmp-prompt').value.trim();
-  const picked = [...$('cmp-targets').querySelectorAll('input:checked')].map((c) => {
-    const [route, target] = c.value.split(':');
-    return { route, target };
-  });
+  const picked = [...$('cmp-targets').querySelectorAll('input:checked')].map((c) => c.value);
   if (!prompt || picked.length === 0) return;
   $('cmp-run').disabled = true;
   $('cmp-summary').textContent = `Running ${picked.length} requests${$('cmp-judge').checked ? ' and the judge' : ''}...`;
@@ -183,14 +190,15 @@ async function runCompare() {
     const j = await r.json();
     const scores = new Map((j.judge?.scores || []).map((s) => [s.target, s]));
     const rows = j.results.map((x) => el('tr', {},
-      el('td', { text: `${x.route === 'aigw' ? 'AI Gateway' : 'APIM'} · ${x.target}` }),
+      el('td', { text: x.target }),
       el('td', { text: x.ok ? x.model : 'failed' }),
+      el('td', { text: x.ok ? (x.routerPick ? `${x.routerPick} (${x.routerMode})` : (x.kind === 'router' ? 'inside Foundry' : '')) : '' }),
       el('td', { text: x.ok ? `${(x.latencyMs / 1000).toFixed(2)} s` : '' }),
       el('td', { text: x.ok && x.usage ? `${x.usage.prompt_tokens} / ${x.usage.completion_tokens}` : '' }),
       el('td', { text: x.ok ? fmtUsd(x.cost) : '' }),
       el('td', { text: scores.has(x.target) ? `${scores.get(x.target).score}/10` : '' })));
     const table = el('table', {},
-      el('thead', {}, el('tr', {}, ...['Target', 'Model that answered', 'Latency', 'Tokens in / out', 'Estimated cost', 'Judge'].map((h) => el('th', { text: h })))),
+      el('thead', {}, el('tr', {}, ...['Alias', 'Model that answered', 'Routing decision', 'Latency', 'Tokens in / out', 'Estimated cost', 'Judge'].map((h) => el('th', { text: h })))),
       el('tbody', {}, ...rows));
     const judgeNote = j.judge
       ? el('p', { class: 'meta', text: j.judge.error ? `Judge: ${j.judge.error}` : `Judge: ${j.judge.judgeTarget} (${j.judge.model}), ${fmtUsd(j.judge.cost)}` })
@@ -199,7 +207,7 @@ async function runCompare() {
     for (const x of j.results) {
       const s = scores.get(x.target);
       const card = el('article', { class: `card${x.ok ? '' : ' failed'}` },
-        el('h3', { text: `${x.route === 'aigw' ? 'AI Gateway' : 'APIM'} · ${x.target}` }),
+        el('h3', { text: `${x.target} - ${labelOf(x.target)}` }),
         x.ok ? badgesFor(x) : el('p', { text: x.error }),
         s ? el('p', {}, el('span', { class: 'score', text: `${s.score}/10 ` }), s.reason) : null,
         x.ok ? el('div', { class: 'answer', text: x.content }) : null);
@@ -230,29 +238,38 @@ async function runImage() {
   }
 }
 
+function table(headers, rows) {
+  return el('table', {},
+    el('thead', {}, el('tr', {}, ...headers.map((h) => el('th', { text: h })))),
+    el('tbody', {}, ...rows.map((cells) => el('tr', {}, ...cells.map((c) => el('td', { text: c ?? '' }))))));
+}
+
 async function loadSetup() {
   const body = $('setup-body');
+  const aliases = $('setup-aliases');
   body.textContent = 'Loading...';
+  aliases.textContent = '';
   try {
     const j = await (await api('/api/info')).json();
-    const rows = [];
-    for (const acct of j.accounts || []) {
-      for (const d of acct.deployments || []) {
-        const routing = d.routing ? `${d.routing.mode || 'balanced'} · ${(d.routing.models || []).map((m) => m.name).join(', ') || 'full pool'}` : '';
-        rows.push(el('tr', {},
-          el('td', { text: acct.name }),
-          el('td', { text: d.name }),
-          el('td', { text: `${d.model?.name || ''} ${d.model?.version || ''}` }),
-          el('td', { text: `${d.sku?.name || ''} ${d.sku?.capacity ?? ''}` }),
-          el('td', { text: routing }),
-          el('td', { text: d.state || '' })));
-      }
-    }
-    body.replaceChildren(el('table', {},
-      el('thead', {}, el('tr', {}, ...['Foundry resource', 'Deployment', 'Model', 'SKU / units', 'Routing mode · subset', 'State'].map((h) => el('th', { text: h })))),
-      el('tbody', {}, ...rows)));
+    aliases.replaceChildren(table(
+      ['Alias (model value)', 'Backend models', 'Automatic selection objective', 'Routing order', 'Per-request overrides', 'Token limit'],
+      (j.aliases || []).map((a) => [
+        a.name,
+        a.backends.map((m, i) => (a.selectors[i] ? `${m} (${a.selectors[i]})` : m)).join(', '),
+        a.objective || 'off',
+        a.selectionOrder.join(' -> ') || 'priority',
+        a.overrides.join(', ') || 'none',
+        a.policies.filter((p) => p.type === 'tokenLimit').map((p) => `${p.count} / ${p.period} per ${(p.counterKey || []).join('+') || 'all'}`).join('; ')
+      ])));
+    body.replaceChildren(table(
+      ['Foundry resource', 'Deployment', 'Model', 'SKU / units', 'Routing mode - subset', 'State'],
+      (j.deployments || []).map((d) => [
+        d.account, d.name, `${d.model} ${d.version}`, `${d.sku} ${d.capacity ?? ''}`,
+        d.routing ? `${d.routing.mode} - ${d.routing.models.join(', ') || 'full pool'}` : '', d.state
+      ])));
+    if ((j.errors || []).length) body.append(el('p', { class: 'meta', text: `Not readable: ${j.errors.join('; ')}` }));
   } catch (e) {
-    body.textContent = `Could not read the deployments: ${e.message}`;
+    body.textContent = `Could not read the routing settings: ${e.message}`;
   }
 }
 
@@ -279,14 +296,14 @@ async function init() {
     $('chat-hint').textContent = `Configuration could not be loaded: ${e.message}`;
     return;
   }
-  $('foot-version').textContent = `Version ${state.config.version}`;
-  const aigwOn = state.config.routes.aigw.enabled;
-  const aigwRadio = document.querySelector('input[name="route"][value="aigw"]');
-  aigwRadio.disabled = !aigwOn;
-  $('route-aigw-label').classList.toggle('disabled', !aigwOn);
-  if (!aigwOn) $('route-aigw-label').title = 'Scenario 2 is not set up yet (run the AI Gateway job of the deploy workflow).';
-  for (const r of document.querySelectorAll('input[name="route"]')) {
-    r.addEventListener('change', () => { state.route = r.value; state.messages = []; $('chat-log').replaceChildren(); fillTargetSelect(); });
+  $('foot-version').textContent = `Version ${state.config.version} - gateway ${state.config.gateway.name || 'not configured'}`;
+  const hasAuto = allTargets().some((t) => t.scenario === 2);
+  const radio2 = document.querySelector('input[name="scenario"][value="2"]');
+  radio2.disabled = !hasAuto;
+  $('scenario-2-label').classList.toggle('disabled', !hasAuto);
+  if (!hasAuto) $('scenario-2-label').title = 'No automatic model selection aliases on the gateway yet.';
+  for (const r of document.querySelectorAll('input[name="scenario"]')) {
+    r.addEventListener('change', () => { state.scenario = Number(r.value); state.messages = []; $('chat-log').replaceChildren(); fillTargetSelect(); });
   }
   fillTargetSelect();
   buildCompareTargets();

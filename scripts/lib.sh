@@ -40,36 +40,22 @@ load_names() {
   if [ -z "$o" ] || [ "$o" = "null" ]; then die "No successful infra/main.bicep deployment in $RG yet (run scripts/deploy-infra.sh)"; fi
   FOUNDRY="$(jq -r .foundryName.value <<<"$o")"
   MEDIA="$(jq -r .mediaName.value <<<"$o")"
-  APIM="$(jq -r .apimName.value <<<"$o")"
+  AIGW_NAME="$(jq -r '.aigwName.value // ""' <<<"$o")"
+  AIGW_URL="$(jq -r '.aigwUrl.value // ""' <<<"$o")"
   ACR="$(jq -r .acrName.value <<<"$o")"
   ACR_SERVER="$(jq -r .acrLoginServer.value <<<"$o")"
   SUFFIX="$(jq -r .suffix.value <<<"$o")"
   CHAT_URL="$(jq -r '.chatUrl.value // ""' <<<"$o")"
+  ALIASES="$(jq -r '(.aliases.value // []) | join(" ")' <<<"$o")"
   FOUNDRY_ID="$RG_ID/providers/Microsoft.CognitiveServices/accounts/$FOUNDRY"
   MEDIA_ID="$RG_ID/providers/Microsoft.CognitiveServices/accounts/$MEDIA"
-  APIM_GATEWAY="https://$APIM.azure-api.net"
-  AIGW_NAME="${AIGW_NAME:-aigw-router-$SUFFIX}"
-  export FOUNDRY MEDIA APIM ACR ACR_SERVER SUFFIX CHAT_URL FOUNDRY_ID MEDIA_ID APIM_GATEWAY AIGW_NAME
+  AIGW_ID="$RG_ID/providers/Microsoft.ApiManagement/aigateways/$AIGW_NAME"
+  AIGW_BASE="$AIGW_URL/default"
+  export FOUNDRY MEDIA AIGW_NAME AIGW_URL AIGW_ID AIGW_BASE ACR ACR_SERVER SUFFIX CHAT_URL ALIASES FOUNDRY_ID MEDIA_ID
 }
 
-# The az aigateway extension (public preview) installs with Microsoft's script, not with az extension add.
-aigw_cli() {
-  if ! az aigateway version > /dev/null 2>&1; then
-    curl -fsSL https://aka.ms/aigateway-cli-install | bash > /dev/null
-  fi
-  az aigateway version > /dev/null 2>&1
-}
-
-# Scenario 2 settings for the chat app: AIGW_BASE and AIGW_API_KEY, empty when the gateway isn't set up.
-aigw_settings() {
-  AIGW_BASE=""; AIGW_API_KEY=""
-  if aigw_cli && az aigateway show -g "$RG" -n "$AIGW_NAME" -o none 2> /dev/null; then
-    local host
-    host="$(az aigateway show -g "$RG" -n "$AIGW_NAME" --query properties.frontend.defaultHostname -o tsv)"
-    az configure --defaults group="$RG" aigateway="$AIGW_NAME"
-    AIGW_API_KEY="$(az aigateway api-key list-secrets -n chat-app --query primaryKey -o tsv 2> /dev/null || true)"
-    if [ -n "$host" ] && [ -n "$AIGW_API_KEY" ]; then AIGW_BASE="https://$host/${AIGW_WORKSPACE:-default}"; fi
-  fi
-  mask "$AIGW_API_KEY"
-  export AIGW_BASE AIGW_API_KEY
+# A Microsoft Entra token for the AI Gateway runtime (the caller needs AI Gateway Models User). No runtime API keys.
+# Usage: TOKEN="$(gw_token)" && mask "$TOKEN"
+gw_token() {
+  az account get-access-token --resource https://ai.gateway.azure.com --query accessToken -o tsv
 }

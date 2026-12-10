@@ -2,7 +2,7 @@
 # Model deployments, idempotent. Learn: azure/foundry/openai/how-to/model-router-configure,
 # azure/foundry/openai/concepts/model-router-models, azure/foundry/foundry-models/how-to/use-foundry-models-mai-image
 #   router-balanced | router-quality | router-cost  model-router 2025-11-18 on ONE model subset, three routing modes
-#   gpt-sol | gpt-luna | grok-fast                  direct deployments: quality baseline and judge, AI Gateway backends
+#   gpt-sol | gpt-luna | grok-fast                  direct deployments: baseline and judge, automatic selection backends
 #   mai-image | mai-image-flash                     MAI image models on the media Foundry resource
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
