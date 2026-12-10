@@ -2,6 +2,8 @@
 // never as HTML, so a model can't inject markup into the page.
 'use strict';
 
+// Output tokens including reasoning tokens that some models (Grok) report outside completion_tokens.
+const outTokens = (u) => (u ? (u.completion_tokens ?? 0) + Math.max(0, (u.total_tokens ?? 0) - (u.prompt_tokens ?? 0) - (u.completion_tokens ?? 0)) : '?');
 const $ = (id) => document.getElementById(id);
 const state = { config: null, scenario: 1, messages: [], busy: false };
 
@@ -38,7 +40,7 @@ function badgesFor(meta) {
   if (meta.routerMode) b.append(el('span', { class: 'badge', text: `objective ${meta.routerMode}` }));
   if (meta.routerPick) b.append(el('span', { class: 'badge', text: `model router picked ${meta.routerPick}` }));
   if (meta.routerDetails?.model_router_details?.mode) b.append(el('span', { class: 'badge', text: `mode ${meta.routerDetails.model_router_details.mode}` }));
-  if (meta.usage) b.append(el('span', { class: 'badge', text: `${meta.usage.prompt_tokens ?? '?'} in / ${meta.usage.completion_tokens ?? '?'} out tokens` }));
+  if (meta.usage) b.append(el('span', { class: 'badge', text: `${meta.usage.prompt_tokens ?? '?'} in / ${outTokens(meta.usage)} out tokens` }));
   if (typeof meta.latencyMs === 'number') b.append(el('span', { class: 'badge', text: `${(meta.latencyMs / 1000).toFixed(2)} s` }));
   if (typeof meta.firstTokenMs === 'number') b.append(el('span', { class: 'badge', text: `first token ${(meta.firstTokenMs / 1000).toFixed(2)} s` }));
   b.append(el('span', { class: 'badge', text: fmtUsd(meta.cost) }));
@@ -194,7 +196,7 @@ async function runCompare() {
       el('td', { text: x.ok ? x.model : 'failed' }),
       el('td', { text: x.ok ? (x.routerPick ? `${x.routerPick} (${x.routerMode})` : (x.kind === 'router' ? 'inside Foundry' : '')) : '' }),
       el('td', { text: x.ok ? `${(x.latencyMs / 1000).toFixed(2)} s` : '' }),
-      el('td', { text: x.ok && x.usage ? `${x.usage.prompt_tokens} / ${x.usage.completion_tokens}` : '' }),
+      el('td', { text: x.ok && x.usage ? `${x.usage.prompt_tokens} / ${outTokens(x.usage)}` : '' }),
       el('td', { text: x.ok ? fmtUsd(x.cost) : '' }),
       el('td', { text: scores.has(x.target) ? `${scores.get(x.target).score}/10` : '' })));
     const table = el('table', {},

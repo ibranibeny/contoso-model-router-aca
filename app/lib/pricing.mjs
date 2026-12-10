@@ -29,19 +29,29 @@ export function priceFor(model) {
   return Object.prototype.hasOwnProperty.call(PRICES, key) ? PRICES[key] : null;
 }
 
-// usage: OpenAI-style usage object. Returns { usd, known, model, routerFeeUsd }.
+// Output tokens to bill. OpenAI models count reasoning tokens inside completion_tokens. Grok in Foundry reports them
+// outside it (total_tokens = prompt + completion + reasoning; seen in this lab's evaluation), so the gap between
+// total_tokens and prompt + completion is billed as output too. Without this, Grok answers looked about 2x cheaper.
+export function billableOutputTokens(usage) {
+  const prompt = Number(usage?.prompt_tokens || 0);
+  const completion = Number(usage?.completion_tokens || 0);
+  const total = Number(usage?.total_tokens || 0);
+  return completion + Math.max(0, total - prompt - completion);
+}
+
+// usage: OpenAI-style usage object. Returns { usd, known, model, routerFeeUsd, outputTokens }.
 export function estimateCost(model, usage, { routerFeePer1MInput = null, viaRouter = false } = {}) {
   const p = priceFor(model);
   const promptTokens = Number(usage?.prompt_tokens || 0);
-  const completionTokens = Number(usage?.completion_tokens || 0);
+  const completionTokens = billableOutputTokens(usage);
   const cached = Number(usage?.prompt_tokens_details?.cached_tokens || 0);
   let routerFeeUsd = null;
   if (viaRouter && typeof routerFeePer1MInput === 'number' && Number.isFinite(routerFeePer1MInput)) {
     routerFeeUsd = (promptTokens * routerFeePer1MInput) / 1e6;
   }
-  if (!p) return { usd: null, known: false, model: normalizeModel(model), routerFeeUsd };
+  if (!p) return { usd: null, known: false, model: normalizeModel(model), routerFeeUsd, outputTokens: completionTokens };
   const cachedPrice = typeof p.cachedInput === 'number' ? p.cachedInput : p.input;
   const fresh = Math.max(0, promptTokens - cached);
   const usd = (fresh * p.input + cached * cachedPrice + completionTokens * p.output) / 1e6 + (routerFeeUsd || 0);
-  return { usd: Number(usd.toFixed(8)), known: true, model: normalizeModel(model), routerFeeUsd };
+  return { usd: Number(usd.toFixed(8)), known: true, model: normalizeModel(model), routerFeeUsd, outputTokens: completionTokens };
 }

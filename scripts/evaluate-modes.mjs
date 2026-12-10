@@ -13,7 +13,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { estimateCost, normalizeModel } from '../app/lib/pricing.mjs';
+import { estimateCost, normalizeModel, billableOutputTokens } from '../app/lib/pricing.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -92,6 +92,10 @@ async function pool(items, n, fn) {
   return out;
 }
 
+// The judge is a reasoning model: its reasoning tokens count against max_completion_tokens. With 1500, long code
+// answers left no room for the JSON verdict (prompt c1 went unscored in the first run), so give it room.
+const JUDGE_MAX_TOKENS = Number(env.JUDGE_MAX_TOKENS || 8000);
+
 const JUDGE_SYSTEM = [
   'You are a strict evaluator of answers to a user question.',
   'Score each answer from 1 to 10 for correctness, completeness and clarity, as a careful senior engineer would.',
@@ -108,7 +112,7 @@ async function judge(p, answers) {
   const body = [`Question:\n${p.prompt}`, p.reference ? `Reference answer:\n${p.reference}` : '',
     ...shuffled.map((a, i) => `Answer ${labels[i]}:\n${a.res.content}`)].filter(Boolean).join('\n\n---\n\n');
   const res = await chat({ id: JUDGE, kind: 'judge' }, [
-    { role: 'system', content: JUDGE_SYSTEM }, { role: 'user', content: body }], 1500);
+    { role: 'system', content: JUDGE_SYSTEM }, { role: 'user', content: body }], JUDGE_MAX_TOKENS);
   const scores = new Map();
   if (!res.ok) return scores;
   const m = res.content.match(/\{[\s\S]*\}/);
@@ -166,7 +170,7 @@ const summaryRows = TARGETS.map((t) => {
     target: t.id, kind: t.kind, scenario: t.scenario, n: r.length, ok: okRows.length,
     avgScore: avg(scores), p50ms: pct(okRows.map((x) => x.ms), 0.5), p95ms: pct(okRows.map((x) => x.ms), 0.95),
     tokensIn: okRows.reduce((a, x) => a + (x.usage?.prompt_tokens || 0), 0),
-    tokensOut: okRows.reduce((a, x) => a + (x.usage?.completion_tokens || 0), 0),
+    tokensOut: okRows.reduce((a, x) => a + billableOutputTokens(x.usage), 0), // includes Grok's separate reasoning tokens
     costUsd: knownCosts.reduce((a, b) => a + b, 0), costComplete: knownCosts.length === costs.length, modelMix: mix
   };
 });

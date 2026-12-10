@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeModel, estimateCost, priceFor } from '../lib/pricing.mjs';
+import { normalizeModel, estimateCost, priceFor, billableOutputTokens } from '../lib/pricing.mjs';
 
 test('normalizes versioned and aliased model names', () => {
   assert.equal(normalizeModel('gpt-5.6-luna-2026-07-09'), 'gpt-5.6-luna');
@@ -37,4 +37,20 @@ test('adds the router fee only when it is configured and the call went through a
 
 test('self-hosted Qwen has no per-token price', () => {
   assert.equal(estimateCost('qwen3:4b', { prompt_tokens: 50, completion_tokens: 50 }).usd, 0);
+});
+
+test('Grok reasoning tokens outside completion_tokens are billed as output', () => {
+  // Real usage from the evaluation: grok-4-1-fast-reasoning, prompt 175 (151 cached), completion 15, total 344.
+  const usage = { prompt_tokens: 175, completion_tokens: 15, total_tokens: 344, prompt_tokens_details: { cached_tokens: 151 },
+    completion_tokens_details: { reasoning_tokens: 154 } };
+  assert.equal(billableOutputTokens(usage), 169);
+  const c = estimateCost('grok-4-1-fast-reasoning', usage);
+  assert.equal(c.outputTokens, 169);
+  assert.equal(c.usd, Number(((175 * 0.20 + 169 * 0.50) / 1e6).toFixed(8)));
+});
+
+test('OpenAI usage (reasoning inside completion_tokens) is not counted twice', () => {
+  const usage = { prompt_tokens: 42, completion_tokens: 2288, total_tokens: 2330, completion_tokens_details: { reasoning_tokens: 1024 } };
+  assert.equal(billableOutputTokens(usage), 2288);
+  assert.equal(billableOutputTokens({ prompt_tokens: 10, completion_tokens: 5 }), 5);
 });
