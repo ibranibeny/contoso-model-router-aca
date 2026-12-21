@@ -4,6 +4,7 @@ set -euo pipefail
 : "${RG:=rg-contoso-router-aca}"
 : "${LOCATION:=eastus2}"
 : "${MEDIA_LOCATION:=eastus}"
+# shellcheck disable=SC2034 # ROOT is used by the scripts that source this file
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARM="https://management.azure.com"
 # Install CLI extensions (containerapp, ...) on first use instead of prompting.
